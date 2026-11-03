@@ -78,8 +78,11 @@ func (c *HTTPClient) IDfromIP(ip string) (string, error) {
 		return id, nil
 	}
 
+	// SMD filters EthernetInterfaces by IPAddress and ignores keys it does
+	// not know, so also check the answer: only an interface that holds ip
+	// identifies the caller.
 	params := url.Values{}
-	params.Set("ipaddr", ip)
+	params.Set("IPAddress", ip)
 	body, err := c.getRaw("/Inventory/EthernetInterfaces", params)
 	if err != nil {
 		return "", err
@@ -92,11 +95,18 @@ func (c *HTTPClient) IDfromIP(ip string) (string, error) {
 	if err := json.Unmarshal(body, &resp); err != nil {
 		return "", err
 	}
-	if len(resp) == 0 || resp[0].ComponentID == "" {
-		return "", fmt.Errorf("no component found for IP %s", ip)
+	for _, iface := range resp {
+		if iface.ComponentID == "" {
+			continue
+		}
+		for _, mapping := range iface.IPAddresses {
+			if mapping.IPAddress == ip {
+				c.cache.setIDfromIP(ip, iface.ComponentID)
+				return iface.ComponentID, nil
+			}
+		}
 	}
-	c.cache.setIDfromIP(ip, resp[0].ComponentID)
-	return resp[0].ComponentID, nil
+	return "", fmt.Errorf("no component found for IP %s", ip)
 }
 
 // IDfromWGIP returns the component ID for a given WireGuard IP address.
