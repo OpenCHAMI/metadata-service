@@ -2,7 +2,12 @@
 #
 # SPDX-License-Identifier: MIT
 
-FROM gcr.io/distroless/static-debian12:nonroot
+FROM alpine:3
+
+RUN set -ex \
+    && apk update \
+    && rm -rf /var/cache/apk/*  \
+    && rm -rf /tmp/*
 
 WORKDIR /app
 
@@ -12,7 +17,8 @@ ARG TARGETPLATFORM
 COPY $TARGETPLATFORM/metadata-server /usr/local/bin/metadata-server
 COPY $TARGETPLATFORM/metadata-client /usr/local/bin/metadata-client
 
-USER nonroot:nonroot
+# nonroot of previous gcr.io/distroless/static-debian12
+USER 65532:65532
 EXPOSE 8080 9090
 
 ENTRYPOINT ["/usr/local/bin/metadata-server"]
