@@ -223,7 +223,7 @@ func runServer(cmd *cobra.Command, args []string) error {
 	r := chi.NewRouter()
 
 	// Add middleware
-	r.Use(middleware.Logger)
+	r.Use(skipHealthLogging(config.Debug))
 	r.Use(middleware.Recoverer)
 	r.Use(middleware.RequestID)
 	r.Use(middleware.RealIP)
@@ -308,6 +308,19 @@ func runServer(cmd *cobra.Command, args []string) error {
 
 	log.Println("Server exited")
 	return nil
+}
+
+func skipHealthLogging(debug bool) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		loggedHandler := middleware.Logger(next)
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !debug && r.URL.Path == "/health" {
+				next.ServeHTTP(w, r)
+				return
+			}
+			loggedHandler.ServeHTTP(w, r)
+		})
+	}
 }
 
 func startMetricsServer(config *Config, handler http.Handler) {
