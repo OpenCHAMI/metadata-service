@@ -22,6 +22,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/openchami/fabrica/pkg/versioning"
 	_ "github.com/openchami/metadata-service/pkg/apiversion"
+	"github.com/rs/zerolog"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 
@@ -203,8 +204,11 @@ func initConfig() {
 
 	// Set debug logging
 	if config.Debug {
+		zerolog.SetGlobalLevel(zerolog.DebugLevel)
 		log.SetFlags(log.LstdFlags | log.Lshortfile)
 		log.Println("Debug logging enabled")
+	} else {
+		zerolog.SetGlobalLevel(zerolog.InfoLevel)
 	}
 }
 
