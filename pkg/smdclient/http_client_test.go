@@ -364,7 +364,7 @@ func TestHTTPClientEthernetNICInfoParsesAndCaches(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{
 			"RedfishSystemInfo":{
-				"EthNICInfo":[
+				"EthernetNICInfo":[
 					{"RedfishId":"1","Description":"Management","MACAddress":"aa:bb:cc:dd:ee:ff","PermanentMACAddress":"aa:bb:cc:dd:ee:ff","InterfaceEnabled":true},
 					{"RedfishId":"2","Description":"HSN","MACAddress":"aa:bb:cc:dd:ee:00","PermanentMACAddress":"aa:bb:cc:dd:ee:00"}
 				]
