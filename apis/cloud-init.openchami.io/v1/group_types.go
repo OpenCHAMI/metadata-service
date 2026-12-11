@@ -133,6 +133,28 @@ func extractTemplateVariables(tmpl string) []string {
 	return out
 }
 
+// extractLoopVars extracts loop variable names from {% for %} tags.
+func extractLoopVars(tmpl string) map[string]bool {
+	loopRe := regexp.MustCompile(`\{%\s*for\s+([a-zA-Z_][a-zA-Z0-9_]*)\s+in\s+`)
+	loopVars := make(map[string]bool)
+	for _, m := range loopRe.FindAllStringSubmatch(tmpl, -1) {
+		if len(m) > 1 {
+			loopVars[m[1]] = true
+		}
+	}
+	return loopVars
+}
+
+// isLoopVar returns true when varPath is a loop iteration variable
+// bound locally by a {% for %} tag (e.g., "iface" from {% for iface in ds.interfaces %}).
+func isLoopVar(varPath string, loopVars map[string]bool) bool {
+	root := varPath
+	if idx := strings.IndexByte(varPath, '.'); idx != -1 {
+		root = varPath[:idx]
+	}
+	return loopVars[root]
+}
+
 // sampleMetadata returns example metadata for validation.
 // Returns a cloud-init datasource-compliant structure wrapped in 'ds' key.
 func sampleMetadata() map[string]any {
@@ -226,11 +248,20 @@ func (r *Group) Validate(ctx context.Context) error { //nolint: revive
 		return fmt.Errorf("template is required")
 	}
 
+	// Extract loop variables from {% for %} tags to identify loop iteration variables
+	loopVars := extractLoopVars(r.Spec.Template)
+
 	vars := extractTemplateVariables(r.Spec.Template)
-	r.Status.RequiredVariables = vars
+	r.Status.RequiredVariables = []string{}
 	merged := MergeMetadata(sampleMetadata(), r.Spec.MetaData)
 	missing := []string{}
 	for _, v := range vars {
+		// Skip loop iteration variables (e.g., "iface" from {% for iface in ds.interfaces %})
+		// and their properties (e.g., "iface.name")
+		if isLoopVar(v, loopVars) {
+			continue
+		}
+		r.Status.RequiredVariables = append(r.Status.RequiredVariables, v)
 		if !hasTemplateVariableData(merged, v) {
 			missing = append(missing, v)
 		}
