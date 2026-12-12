@@ -95,16 +95,24 @@ func (c *HTTPClient) IDfromIP(ip string) (string, error) {
 	if err := json.Unmarshal(body, &resp); err != nil {
 		return "", err
 	}
+	var owner string
 	for _, iface := range resp {
 		if iface.ComponentID == "" {
 			continue
 		}
 		for _, mapping := range iface.IPAddresses {
 			if mapping.IPAddress == ip {
-				c.cache.setIDfromIP(ip, iface.ComponentID)
-				return iface.ComponentID, nil
+				if owner != "" && owner != iface.ComponentID {
+					return "", fmt.Errorf("%w for %s", ErrAmbiguousIPOwner, ip)
+				}
+				owner = iface.ComponentID
+				break
 			}
 		}
+	}
+	if owner != "" {
+		c.cache.setIDfromIP(ip, owner)
+		return owner, nil
 	}
 	return "", fmt.Errorf("no component found for IP %s", ip)
 }
@@ -383,9 +391,6 @@ func (c *HTTPClient) ListComponents() ([]*Component, error) {
 		}
 		result = append(result, component)
 		c.cache.setComponent(component.ID, component)
-		if component.IP != "" {
-			c.cache.setIDfromIP(component.IP, component.ID)
-		}
 	}
 	return result, nil
 }
