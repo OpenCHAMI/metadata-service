@@ -24,17 +24,19 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 
+	"github.com/openchami/metadata-service/internal/requestip"
 	"github.com/openchami/metadata-service/pkg/wireguard"
 )
 
 // Config holds all configuration for the service
 type Config struct {
 	// Server Configuration
-	Port         int    `mapstructure:"port"`
-	Host         string `mapstructure:"host"`
-	ReadTimeout  int    `mapstructure:"read_timeout"`
-	WriteTimeout int    `mapstructure:"write_timeout"`
-	IdleTimeout  int    `mapstructure:"idle_timeout"`
+	Port              int      `mapstructure:"port"`
+	Host              string   `mapstructure:"host"`
+	ReadTimeout       int      `mapstructure:"read_timeout"`
+	WriteTimeout      int      `mapstructure:"write_timeout"`
+	IdleTimeout       int      `mapstructure:"idle_timeout"`
+	TrustedProxyCIDRs []string `mapstructure:"trusted_proxy_cidrs"`
 
 	// Storage, eventing, and metrics settings selected by .fabrica.yaml.
 	GeneratedFeatureConfig `mapstructure:",squash"`
@@ -152,6 +154,7 @@ func init() {
 	serveCmd.Flags().Int("read-timeout", 15, "Read timeout in seconds")
 	serveCmd.Flags().Int("write-timeout", 15, "Write timeout in seconds")
 	serveCmd.Flags().Int("idle-timeout", 60, "Idle timeout in seconds")
+	serveCmd.Flags().StringSlice("trusted-proxy-cidrs", nil, "Reverse proxy CIDRs trusted for cloud-init client IP resolution")
 
 	// Storage, eventing, and metrics flags selected by .fabrica.yaml
 	registerGeneratedFeatureFlags(serveCmd.Flags())
@@ -295,13 +298,17 @@ func runServer(cmd *cobra.Command, args []string) error {
 // the WireGuard middleware (and any generated protected middleware); a route
 // belongs in the public group only if callers must reach it unconditionally.
 func newRouter(appCtx context.Context, config *Config, features *generatedFeatureSet) (chi.Router, error) {
+	trustProxies, err := requestip.TrustProxies(config.TrustedProxyCIDRs)
+	if err != nil {
+		return nil, err
+	}
 	r := chi.NewRouter()
 
 	// All middleware must be added before any routes.
 	r.Use(middleware.Logger)
 	r.Use(middleware.Recoverer)
 	r.Use(middleware.RequestID)
-	r.Use(middleware.RealIP)
+	r.Use(trustProxies)
 	features.Use(r)
 	r.Use(versioning.VersionNegotiationMiddleware(versioning.GlobalVersionRegistry, nil))
 
