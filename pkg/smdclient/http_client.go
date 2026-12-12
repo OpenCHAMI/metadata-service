@@ -519,7 +519,7 @@ type componentEndpointResponse struct {
 }
 
 type redfishSystemInfo struct {
-	EthNICInfo []ethernetNICInfo `json:"EthNICInfo"`
+	EthNICInfo []ethernetNICInfo `json:"EthernetNICInfo"`
 }
 
 type ethernetNICInfo struct {
