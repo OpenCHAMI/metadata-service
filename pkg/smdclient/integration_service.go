@@ -6,6 +6,7 @@ package smdclient
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -108,17 +109,23 @@ func (s *SMDIntegrationService) ResolveComponentID(ip string) (string, error) {
 		return "", fmt.Errorf("empty IP")
 	}
 
-	cachedWG, cachedIP, stale := s.resolveFromCache(ip)
+	cachedWG, cachedIP, indexed, stale := s.resolveFromCache(ip)
 	if cachedWG != "" && !stale {
 		return cachedWG, nil
+	}
+	if indexed && cachedIP == "" {
+		return "", fmt.Errorf("%w for %s", ErrAmbiguousIPOwner, ip)
 	}
 	if cachedIP != "" && !stale {
 		return cachedIP, nil
 	}
 
 	id, err := ResolveComponentID(s.backend, ip)
+	id, err = s.recordIPLookup(ip, id, err)
+	if errors.Is(err, ErrAmbiguousIPOwner) {
+		return "", err
+	}
 	if err == nil && id != "" {
-		s.cacheIPIndex(ip, id)
 		return id, nil
 	}
 
@@ -270,6 +277,10 @@ func (s *SMDIntegrationService) syncOnceBulk(ctx context.Context, components []*
 		return fmt.Errorf("bulk fetch ethernet NICs: %w", err)
 	}
 
+	for id, ifaces := range bulkIfaces {
+		addInterfaceIPOwners(nextIPIndex, id, ifaces)
+	}
+
 	// Process each component with bulk-fetched data
 	for _, component := range components {
 		if component == nil || component.ID == "" {
@@ -300,20 +311,7 @@ func (s *SMDIntegrationService) syncOnceBulk(ctx context.Context, components []*
 			nextWGIPIndex[wgip] = component.ID
 		}
 
-		// Index component IP
-		if componentCopy.IP != "" {
-			nextIPIndex[componentCopy.IP] = component.ID
-		}
-
-		// Index all interface IPs
-		for _, iface := range snapshot.ifaces {
-			for _, mapping := range iface.IPAddresses {
-				if mapping.IPAddress == "" {
-					continue
-				}
-				nextIPIndex[mapping.IPAddress] = component.ID
-			}
-		}
+		addIPOwner(nextIPIndex, componentCopy.IP, component.ID)
 
 		nextNodes[component.ID] = snapshot
 	}
@@ -353,17 +351,8 @@ func (s *SMDIntegrationService) syncOncePerComponent(ctx context.Context, compon
 			nextWGIPIndex[wgip] = component.ID
 		}
 
-		if componentCopy.IP != "" {
-			nextIPIndex[componentCopy.IP] = component.ID
-		}
-		for _, iface := range snapshot.ifaces {
-			for _, mapping := range iface.IPAddresses {
-				if mapping.IPAddress == "" {
-					continue
-				}
-				nextIPIndex[mapping.IPAddress] = component.ID
-			}
-		}
+		addIPOwner(nextIPIndex, componentCopy.IP, component.ID)
+		addInterfaceIPOwners(nextIPIndex, component.ID, snapshot.ifaces)
 
 		nextNodes[component.ID] = snapshot
 	}
@@ -379,22 +368,43 @@ func (s *SMDIntegrationService) isCacheStale(lastRun time.Time) bool {
 	return time.Since(lastRun) > 2*s.syncInterval
 }
 
-func (s *SMDIntegrationService) resolveFromCache(ip string) (wgID string, ipID string, stale bool) {
+func addInterfaceIPOwners(index map[string]string, componentID string, ifaces []EthernetInterface) {
+	for _, iface := range ifaces {
+		owner := iface.ComponentID
+		if owner == "" {
+			owner = componentID
+		}
+		for _, mapping := range iface.IPAddresses {
+			addIPOwner(index, mapping.IPAddress, owner)
+		}
+	}
+}
+
+func (s *SMDIntegrationService) resolveFromCache(ip string) (wgID, ipID string, indexed, stale bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	wgID = s.wgipMap[ip]
-	ipID = s.ipToID[ip]
+	ipID, indexed = s.ipToID[ip]
 	stale = s.isCacheStale(s.lastRun)
-	return wgID, ipID, stale
+	return wgID, ipID, indexed, stale
 }
 
-func (s *SMDIntegrationService) cacheIPIndex(ip, id string) {
-	if ip == "" || id == "" {
-		return
-	}
+// recordIPLookup invalidates a previous owner when SMD reports a conflict.
+// A conflict already in the sync snapshot is retained until the next sync.
+func (s *SMDIntegrationService) recordIPLookup(ip, id string, err error) (string, error) {
 	s.mu.Lock()
-	s.ipToID[ip] = id
-	s.mu.Unlock()
+	defer s.mu.Unlock()
+	if cached, indexed := s.ipToID[ip]; indexed && cached == "" {
+		return "", fmt.Errorf("%w for %s", ErrAmbiguousIPOwner, ip)
+	}
+	if errors.Is(err, ErrAmbiguousIPOwner) {
+		delete(s.ipToID, ip)
+		return "", err
+	}
+	if err == nil && id != "" {
+		s.ipToID[ip] = id
+	}
+	return id, err
 }
 
 func (s *SMDIntegrationService) cacheWGIP(id, wgip string) {
@@ -411,17 +421,20 @@ func (s *SMDIntegrationService) cacheWGIP(id, wgip string) {
 
 // IDfromIP returns the component ID for a management IP.
 func (s *SMDIntegrationService) IDfromIP(ip string) (string, error) {
-	s.mu.RLock()
-	cachedID := s.ipToID[ip]
-	stale := s.isCacheStale(s.lastRun)
-	s.mu.RUnlock()
+	_, cachedID, indexed, stale := s.resolveFromCache(ip)
+	if indexed && cachedID == "" {
+		return "", fmt.Errorf("%w for %s", ErrAmbiguousIPOwner, ip)
+	}
 	if cachedID != "" && !stale {
 		return cachedID, nil
 	}
 
 	id, err := s.backend.IDfromIP(ip)
+	id, err = s.recordIPLookup(ip, id, err)
+	if errors.Is(err, ErrAmbiguousIPOwner) {
+		return "", err
+	}
 	if err == nil {
-		s.cacheIPIndex(ip, id)
 		return id, nil
 	}
 	if cachedID != "" {
@@ -468,7 +481,6 @@ func (s *SMDIntegrationService) IPfromID(id string) (string, error) {
 
 	ip, err := s.backend.IPfromID(id)
 	if err == nil {
-		s.cacheIPIndex(ip, id)
 		return ip, nil
 	}
 
@@ -532,9 +544,6 @@ func (s *SMDIntegrationService) ComponentInformation(id string) (*Component, err
 		componentCopy := *component
 		n.component = &componentCopy
 		s.nodes[id] = n
-		if componentCopy.IP != "" {
-			s.ipToID[componentCopy.IP] = id
-		}
 		s.mu.Unlock()
 		return component, nil
 	}
@@ -646,13 +655,6 @@ func (s *SMDIntegrationService) EthernetInterfaces(id string) ([]EthernetInterfa
 		n := s.nodes[id]
 		n.ifaces = cloneIfaces(ifaces)
 		s.nodes[id] = n
-		for _, iface := range ifaces {
-			for _, mapping := range iface.IPAddresses {
-				if mapping.IPAddress != "" {
-					s.ipToID[mapping.IPAddress] = id
-				}
-			}
-		}
 		s.mu.Unlock()
 		return cloneIfaces(ifaces), nil
 	}

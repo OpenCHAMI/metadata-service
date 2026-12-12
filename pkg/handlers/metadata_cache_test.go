@@ -119,3 +119,32 @@ func TestMetaDataHandlerLiveFallbackWhenCacheEmpty(t *testing.T) {
 		t.Fatalf("expected instance-id in response, got %s", w.Body.String())
 	}
 }
+
+func TestMetaDataHandlerRejectsAmbiguousManagementIP(t *testing.T) {
+	const ip = "10.0.0.100"
+	smd := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/hsm/v2/Inventory/EthernetInterfaces" || r.URL.Query().Get("IPAddress") != ip {
+			t.Errorf("unexpected SMD request %s %s", r.Method, r.URL)
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `[
+			{"ID":"001","ComponentID":"x1000c0s0b0n0","IPAddresses":[{"IPAddress":"10.0.0.100"}]},
+			{"ID":"002","ComponentID":"x1000c0s0b0n1","IPAddresses":[{"IPAddress":"10.0.0.100"}]}
+		]`)
+	}))
+	defer smd.Close()
+
+	backend := smdclient.NewHTTPClient(smd.URL, "")
+	service := smdclient.NewSMDIntegrationService(backend, smdclient.IntegrationOptions{})
+	store := &integrationStore{clusterDefaults: &handlers.ClusterDefaults{}}
+	req := httptest.NewRequest(http.MethodGet, "/meta-data", nil)
+	req.Header.Set("X-Forwarded-For", ip)
+	w := httptest.NewRecorder()
+	handlers.MetaDataHandler(service, store).ServeHTTP(w, req)
+
+	if w.Code != http.StatusNotFound || strings.Contains(w.Body.String(), "instance-id:") {
+		t.Fatalf("expected a 404 without instance metadata, got %d: %s", w.Code, w.Body.String())
+	}
+}
