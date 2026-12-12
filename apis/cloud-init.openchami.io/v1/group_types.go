@@ -8,7 +8,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
-	"regexp"
 	"strings"
 	"time"
 
@@ -99,60 +98,6 @@ func hasTemplateVariableData(metadata map[string]interface{}, variable string) b
 		}
 	}
 	return true
-}
-
-// extractTemplateVariables finds {{var}} references.
-func extractTemplateVariables(tmpl string) []string {
-	re := regexp.MustCompile(`{{\s*([a-zA-Z0-9_\.]+)\s*}}`)
-	matches := re.FindAllStringSubmatch(tmpl, -1)
-	vars := make(map[string]struct{})
-	for _, m := range matches {
-		if len(m) > 1 {
-			vars[m[1]] = struct{}{}
-			if dot := regexp.MustCompile(`^([a-zA-Z0-9_]+)\.`); dot.MatchString(m[1]) {
-				root := dot.FindStringSubmatch(m[1])[1]
-				vars[root] = struct{}{}
-			}
-		}
-	}
-	loopRe := regexp.MustCompile(`{%\s*for\s+[a-zA-Z0-9_]+\s+in\s+([a-zA-Z0-9_\.]+)\s*%}`)
-	loopMatches := loopRe.FindAllStringSubmatch(tmpl, -1)
-	for _, m := range loopMatches {
-		if len(m) > 1 {
-			vars[m[1]] = struct{}{}
-			if dot := regexp.MustCompile(`^([a-zA-Z0-9_]+)\.`); dot.MatchString(m[1]) {
-				root := dot.FindStringSubmatch(m[1])[1]
-				vars[root] = struct{}{}
-			}
-		}
-	}
-	out := make([]string, 0, len(vars))
-	for v := range vars {
-		out = append(out, v)
-	}
-	return out
-}
-
-// extractLoopVars extracts loop variable names from {% for %} tags.
-func extractLoopVars(tmpl string) map[string]bool {
-	loopRe := regexp.MustCompile(`\{%\s*for\s+([a-zA-Z_][a-zA-Z0-9_]*)\s+in\s+`)
-	loopVars := make(map[string]bool)
-	for _, m := range loopRe.FindAllStringSubmatch(tmpl, -1) {
-		if len(m) > 1 {
-			loopVars[m[1]] = true
-		}
-	}
-	return loopVars
-}
-
-// isLoopVar returns true when varPath is a loop iteration variable
-// bound locally by a {% for %} tag (e.g., "iface" from {% for iface in ds.interfaces %}).
-func isLoopVar(varPath string, loopVars map[string]bool) bool {
-	root := varPath
-	if idx := strings.IndexByte(varPath, '.'); idx != -1 {
-		root = varPath[:idx]
-	}
-	return loopVars[root]
 }
 
 // sampleMetadata returns example metadata for validation.
@@ -248,20 +193,11 @@ func (r *Group) Validate(ctx context.Context) error { //nolint: revive
 		return fmt.Errorf("template is required")
 	}
 
-	// Extract loop variables from {% for %} tags to identify loop iteration variables
-	loopVars := extractLoopVars(r.Spec.Template)
-
 	vars := extractTemplateVariables(r.Spec.Template)
-	r.Status.RequiredVariables = []string{}
+	r.Status.RequiredVariables = vars
 	merged := MergeMetadata(sampleMetadata(), r.Spec.MetaData)
 	missing := []string{}
 	for _, v := range vars {
-		// Skip loop iteration variables (e.g., "iface" from {% for iface in ds.interfaces %})
-		// and their properties (e.g., "iface.name")
-		if isLoopVar(v, loopVars) {
-			continue
-		}
-		r.Status.RequiredVariables = append(r.Status.RequiredVariables, v)
 		if !hasTemplateVariableData(merged, v) {
 			missing = append(missing, v)
 		}
