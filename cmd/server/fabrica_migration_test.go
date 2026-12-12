@@ -28,8 +28,18 @@ import (
 // middleware is by registerCustomServerIntegrations.
 func newFeatureRouterForTest(t *testing.T, protectedMiddleware ...func(http.Handler) http.Handler) chi.Router {
 	t.Helper()
+	return newFeatureRouterWithConfig(t, DefaultConfig(), func(_ context.Context, r chi.Router) error {
+		if err := registerResourcePrefixesSafely(); err != nil {
+			return err
+		}
+		r.Use(protectedMiddleware...)
+		RegisterGeneratedRoutes(r)
+		return nil
+	})
+}
 
-	cfg := DefaultConfig()
+func newFeatureRouterWithConfig(t *testing.T, cfg *Config, register func(context.Context, chi.Router) error) chi.Router {
+	t.Helper()
 	cfg.DataDir = t.TempDir()
 	previousEvents := events.GetEventConfig()
 	features, err := loadGeneratedFeatures(context.Background(), cfg)
@@ -42,14 +52,7 @@ func newFeatureRouterForTest(t *testing.T, protectedMiddleware ...func(http.Hand
 	})
 
 	origRegister := registerServerIntegrations
-	registerServerIntegrations = func(_ context.Context, r chi.Router) error {
-		if err := registerResourcePrefixesSafely(); err != nil {
-			return err
-		}
-		r.Use(protectedMiddleware...)
-		RegisterGeneratedRoutes(r)
-		return nil
-	}
+	registerServerIntegrations = register
 	t.Cleanup(func() { registerServerIntegrations = origRegister })
 
 	r, err := newRouter(context.Background(), cfg, features)
@@ -57,6 +60,98 @@ func newFeatureRouterForTest(t *testing.T, protectedMiddleware ...func(http.Hand
 		t.Fatalf("newRouter() failed: %v", err)
 	}
 	return r
+}
+
+func TestRouterSeparatesTrustedProxyIdentityFromWireGuardPeers(t *testing.T) {
+	const (
+		node        = "x1000c0s0b0n0"
+		proxy       = "192.0.2.10:1234"
+		nodeAddress = "10.252.0.26"
+		vpnAddress  = "100.97.0.9"
+		vpnProxy    = "100.97.0.10:1234"
+	)
+	for _, wireGuardOnly := range []bool{false, true} {
+		name := "mixed ingress"
+		if wireGuardOnly {
+			name = "WireGuard only"
+		}
+		t.Run(name, func(t *testing.T) {
+			cfg := DefaultConfig()
+			cfg.TrustedProxyCIDRs = []string{"192.0.2.10/32", "192.0.2.11/32", "100.97.0.10/32"}
+			_, network, err := net.ParseCIDR("100.97.0.0/16")
+			if err != nil {
+				t.Fatal(err)
+			}
+			controller := &wireguard.Controller{Network: *network}
+			smd := createMockSMDClient()
+			if err := smd.AddWGIP(node, vpnAddress); err != nil {
+				t.Fatal(err)
+			}
+			r := newFeatureRouterWithConfig(t, cfg, func(_ context.Context, r chi.Router) error {
+				if wireGuardOnly {
+					r.Use(wireGuardOnlyMiddleware(controller))
+				}
+				RegisterCloudInitRoutes(r, smd, NewStorageAdapter())
+				registerWireGuardRoutes(r, nil, smd)
+				return nil
+			})
+			proxyStatus := http.StatusOK
+			unresolvedStatus := http.StatusNotFound
+			if wireGuardOnly {
+				proxyStatus = http.StatusForbidden
+				unresolvedStatus = http.StatusForbidden
+			}
+			for _, tc := range []struct {
+				name, method, path, peer, xff string
+				want                          int
+			}{
+				{"trusted proxy chain", http.MethodGet, "/meta-data", proxy, nodeAddress + ", 192.0.2.11", proxyStatus},
+				{"trusted proxy without client", http.MethodGet, "/meta-data", proxy, "", unresolvedStatus},
+				{"trusted proxy with invalid chain", http.MethodGet, "/meta-data", proxy, nodeAddress + ", invalid", unresolvedStatus},
+				{"untrusted transport", http.MethodGet, "/meta-data", "192.0.2.12:1234", nodeAddress, unresolvedStatus},
+				{"direct VPN peer", http.MethodGet, "/meta-data", vpnAddress + ":1234", "192.0.2.12", http.StatusOK},
+				{"proxy within VPN subnet", http.MethodGet, "/meta-data", vpnProxy, vpnAddress, proxyStatus},
+				{"proxied enrollment", http.MethodPost, "/wg-init", proxy, vpnAddress, http.StatusForbidden},
+				{"proxied phone home", http.MethodPost, "/phone-home/" + node, vpnProxy, vpnAddress, http.StatusForbidden},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					req := httptest.NewRequest(tc.method, tc.path, nil)
+					req.RemoteAddr = tc.peer
+					if tc.xff != "" {
+						req.Header.Set("X-Forwarded-For", tc.xff)
+					}
+					w := httptest.NewRecorder()
+					r.ServeHTTP(w, req)
+					if w.Code != tc.want {
+						t.Fatalf("status = %d, want %d: %s", w.Code, tc.want, w.Body)
+					}
+					if tc.want == http.StatusOK && !strings.Contains(w.Body.String(), "instance-id: "+node) {
+						t.Fatalf("metadata resolved to the wrong node: %s", w.Body)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestNewRouterRejectsInvalidTrustedProxyCIDR(t *testing.T) {
+	cfg := DefaultConfig()
+	for _, cidr := range []string{"192.0.2.10", "0.0.0.0/0", "::/0"} {
+		cfg.TrustedProxyCIDRs = []string{cidr}
+		if _, err := newRouter(context.Background(), cfg, nil); err == nil {
+			t.Errorf("expected invalid CIDR %q to prevent startup", cidr)
+		}
+	}
+}
+
+func TestWireGuardOnlyRequiresController(t *testing.T) {
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+	viper.Set("wireguard_only", true)
+	if err := registerCustomServerIntegrations(context.Background(), chi.NewRouter()); err == nil ||
+		!strings.Contains(err.Error(), "requires a working WireGuard controller") {
+		t.Fatalf("expected WireGuard startup failure, got %v", err)
+	}
 }
 
 func serveForTest(router http.Handler, method, path, body string) *httptest.ResponseRecorder {

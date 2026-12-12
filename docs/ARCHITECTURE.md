@@ -77,7 +77,7 @@ The metadata service is a NoCloud-compatible cloud-init server that provides dyn
 - `/{group}.yaml` - Rendered group templates
 
 **Identity Resolution Flow:**
-1. Extract client IP from request (honors `X-Forwarded-For`)
+1. Resolve the client IP from the direct connection or the trusted proxy's `X-Forwarded-For` chain
 2. Check WireGuard IP mapping if client is on VPN
 3. Query SMD for component by IP
 4. Fetch component details, Ethernet interfaces, and group memberships

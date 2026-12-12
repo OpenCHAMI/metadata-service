@@ -557,6 +557,24 @@ sudo systemctl start metadata-service
 See [`config.example.yaml`](../config.example.yaml) for a documented example
 configuration file.
 
+### Reverse proxy and WireGuard ingress
+
+Set `trusted_proxy_cidrs` to the addresses of the reverse proxies that connect
+to metadata-service and any trusted hops in their forwarding chain. Use
+`--trusted-proxy-cidrs` or `METADATA_SERVICE_TRUSTED_PROXY_CIDRS` for a
+comma-separated override. The default empty list uses the direct connection
+address for cloud-init identity.
+
+Have the public-facing proxy replace incoming `X-Forwarded-For` with the
+observed client IP. Subsequent trusted proxies can append their observed peer
+IPs. Metadata-service walks the chain from the nearest hop and uses the first
+address outside the trusted ranges. Limit the configured ranges to proxies.
+
+Send `/wg-init` and `/phone-home/{id}` directly to the service. When
+`wireguard_only` is enabled, protected routes require a direct source address
+in the WireGuard subnet, and server startup requires a working WireGuard
+controller. A reverse proxy can serve the public routes in either mode.
+
 ### Environment Variables
 
 | Variable | Description | Default | Required |
