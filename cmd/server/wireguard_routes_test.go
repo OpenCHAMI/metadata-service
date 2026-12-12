@@ -285,10 +285,12 @@ func TestKeyedMutexSerializesSameKeyAndReleasesEntries(t *testing.T) {
 	unlockB()
 
 	acquired := make(chan struct{})
+	released := make(chan struct{})
 	go func() {
 		unlock := km.lock("a")
 		close(acquired)
 		unlock()
+		close(released)
 	}()
 
 	select {
@@ -299,9 +301,9 @@ func TestKeyedMutexSerializesSameKeyAndReleasesEntries(t *testing.T) {
 
 	unlockA()
 	select {
-	case <-acquired:
+	case <-released:
 	case <-time.After(5 * time.Second):
-		t.Fatal("second lock on the same key was never acquired")
+		t.Fatal("second lock on the same key was never released")
 	}
 
 	km.mu.Lock()
