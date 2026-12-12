@@ -261,7 +261,7 @@ See [Cloud-Init Template Context](../CLOUDINIT.md#template-context) for complete
    # Server will reject with validation error
    ```
 
-4. **Fetch rendered output:**
+4. **Fetch the stored template (rendering happens on the client):**
    ```bash
    curl -H "X-Forwarded-For: 10.252.0.26" http://localhost:8888/compute.yaml
    ```
@@ -274,9 +274,9 @@ Yes, and this is actually a feature of the cloud-init *client*. The Jinja templa
 
 **Conditionals:**
 ```yaml
-{% if ds.meta_data.instance_data.vendor_data.role == "Compute" %}
+{% if ds.meta_data.instance_data.v1.vendor_data.role == "Compute" %}
 scheduler: slurm
-{% elif ds.meta_data.instance_data.vendor_data.role == "Storage" %}
+{% elif ds.meta_data.instance_data.v1.vendor_data.role == "Storage" %}
 filesystem: lustre
 {% else %}
 type: other
@@ -286,7 +286,7 @@ type: other
 **Loops:**
 ```yaml
 interfaces:
-{% for iface in ds.meta_data.instance_data.vendor_data.interfaces %}
+{% for iface in ds.meta_data.instance_data.v1.vendor_data.interfaces %}
   - name: {{ iface.name }}
     mac: {{ iface.mac }}
     ip: {{ iface.ip }}
@@ -303,9 +303,30 @@ nid: {{ nid|default:"0000" }}
 
 ### How are templates validated?
 
-At create/update time, the service checks against sample metadata to verify that all referenced template fields exist.
+At create/update time, the service performs best-effort checks of simple variable
+paths against sample metadata plus `spec.metaData`. This is not a full Jinja
+parser, a render against the target node, or a guarantee of valid cloud-config.
+Filters, calls, indexing and compound expressions are not fully checked.
 
-This prevents deploying certain types of broken templates that would fail at boot time.
+Iteration variables such as `iface` and `ip_info`, their properties, and the
+special `loop` variable are local to the loop body. They do not belong in
+`spec.metaData`. Nested loops and whitespace-control forms such as
+`{%- for iface in ds.interfaces -%}` are supported by these checks. A loop's
+iterable is checked before its target is bound; references before/after the loop
+or in its `else` branch still need an outer binding or supplied metadata.
+An `if`/`else` inside the loop does not end the loop's scope.
+
+The service stores and serves the template unchanged for client-side rendering.
+Include `## template: jinja` before `#cloud-config` in a client-rendered template.
+Inspect the node's actual `/meta-data` and test client rendering as well as group
+creation: accepted upload validation does not prove that local properties exist.
+
+For interface templates, distinguish SMD input names from metadata output names.
+The metadata service normalizes address fields to `ip` and `ip_addresses[].ip`,
+not `IPAddresses[].IPAddress`. Currently `ip_addresses` is included only for
+multiple addresses; a single-address interface exposes `ip` and `network`.
+Templates needing every address must handle both shapes. Missing NIC discovery
+data is a separate problem from loop-variable validation.
 
 ---
 
