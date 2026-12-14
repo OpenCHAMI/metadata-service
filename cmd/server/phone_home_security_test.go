@@ -5,7 +5,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -171,5 +173,36 @@ func TestPhoneHomeInactivePeerCannotRequestShutdown(t *testing.T) {
 	}
 	if _, err := storage.LoadWireGuardPeer(context.Background(), uid); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPhoneHomeKeepsPeerWhoseAssignmentChanged(t *testing.T) {
+	initTestStorageBackend(t)
+	controller := newTestWireGuardController(t)
+	const (
+		uid        = "wireguardpeer-owned"
+		originalIP = "100.97.0.8"
+		reassigned = "100.97.0.9/32"
+	)
+	ctx := t.Context()
+	saveWireGuardPeerFixture(t, uid, "node-1", testPublicKeyA, originalIP+"/32")
+	if err := controller.UpsertPeer(uid, testPublicKeyA, originalIP+"/32"); err != nil {
+		t.Fatal(err)
+	}
+	observed, err := storage.LoadWireGuardPeer(ctx, uid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saveWireGuardPeerFixture(t, uid, "node-1", testPublicKeyB, reassigned)
+	_, err = deletePhoneHomePeer(ctx, controller, net.ParseIP(originalIP), uid, observed)
+	if !errors.Is(err, errPhoneHomePeerOwnership) {
+		t.Fatalf("delete after reassignment = %v, want ownership error", err)
+	}
+	current, err := storage.LoadWireGuardPeer(ctx, uid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.Spec.AllowedIP != reassigned {
+		t.Fatalf("assignment = %q, want %q", current.Spec.AllowedIP, reassigned)
 	}
 }

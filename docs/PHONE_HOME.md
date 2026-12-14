@@ -5,12 +5,10 @@ SPDX-License-Identifier: MIT
 
 # Phone-home reports and WireGuard shutdown notifications
 
-`POST /phone-home/{id}` accepts reports regardless of WireGuard configuration. It
-is a bootstrap reporting endpoint and does not require an operator JWT. It stores
-no event history and exposes no status/query API. Configure network exposure for
-your site: an anonymous receipt is advisory, never an authenticated readiness or
-provisioning-success assertion. Cloud-init normally phones home once per instance,
-not on every reboot.
+`POST /phone-home/{id}` is an anonymous bootstrap reporting endpoint, available
+with or without a WireGuard controller. Operators should treat a receipt as an
+advisory callback and set network exposure for their site. There is no history
+or query endpoint. Cloud-init normally phones home once per instance.
 
 ## HTTP behavior
 
@@ -43,18 +41,18 @@ node state. An instance ID also does not establish a new provisioning generation
 
 ## WireGuard cleanup boundary
 
-With a controller configured, a callback may request cleanup only when its original
+With a controller configured, a callback may request cleanup only when its direct
 TCP peer is in the tunnel network and matches both the stored intent and active
-controller peer's exact assigned IP. A stored intent alone does not authorize cleanup.
+controller peer's exact assigned IP. The service checks this assignment again
+under the storage mutation guard before deleting the intent.
 The path can name a stored peer UID or a component ID whose SMD WireGuard IP resolves
 to that peer. A different tunnel peer targeting it receives 403. Unknown IDs are
 report-only and do not fall back to deleting the caller's peer.
 
-Physical-network and reverse-proxy callbacks are report-only, even if they provide
-WireGuard-looking `X-Forwarded-For`, `Forwarded`, or `X-Real-IP` headers. Cleanup
-must reach the service directly over the tunnel. WireGuard source-network routing
-and firewall isolation remain deployment responsibilities: a subnet check alone
-is not cryptographic node attestation. No forwarding-header trust is added here.
+Physical-network and reverse-proxy callbacks are report-only when the ingress
+policy permits them. A configured proxy inside the tunnel subnet is also
+report-only. Send cleanup directly over the tunnel and isolate the WireGuard
+source network through routing and firewall policy.
 
 The service removes the peer intent and queues its existing lifecycle deletion
 for reconciliation. If enqueue fails, it attempts to restore the intent and returns
@@ -119,14 +117,14 @@ reported, but this change does not add a persistent retry queue.
 This adds an anonymous reporting route where no-WireGuard deployments previously
 returned 404. It also deliberately stops physical/proxied or cross-peer requests
 from removing a tunnel. Before upgrading, direct cleanup callbacks to the service's
-WireGuard address and verify route/firewall isolation. Do not solve a failed proxy
-cleanup test by trusting arbitrary client headers. Full trusted-ingress policy and
-operator API authentication remain separate work.
+WireGuard address and verify route and firewall isolation. See [Reverse proxy and
+WireGuard ingress](DEPLOYMENT.md#reverse-proxy-and-wireguard-ingress) for proxy
+configuration.
 
 Validate an ordinary form POST without WireGuard, its stdout receipt, and duplicate
 callbacks. With WireGuard, validate own-peer removal and the correlated `removed`
 event, another-peer 403, report-only outside/proxied requests, and WireGuard-only
-403s for outside callers with forged headers. Exercise output/queue failures and
+403s for outside callers. Exercise output and queue failures and
 restart behavior with your collector; no delivery guarantee should be inferred
 from a callback alone.
 

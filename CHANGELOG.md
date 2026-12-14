@@ -38,7 +38,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`initializing` until the first SMD sync completes, `down` for other SMD or
   TokenSmith failures, `ok` otherwise)
 - Public RFC 9727 API catalog at `GET`/`HEAD /.well-known/api-catalog`
-
 - Phone-home reports without WireGuard, emitted as bounded JSON CloudEvents to
   stdout and the existing event bus; no notification store or query API (#68).
 - Correlated WireGuard shutdown-result events distinguish removal, an already
