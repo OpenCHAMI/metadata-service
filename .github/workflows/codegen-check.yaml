@@ -11,6 +11,8 @@ on:
       - "apis/**"
       - "apis.yaml"
       - ".fabrica.yaml"
+      - "go.mod"
+      - "go.sum"
       - "cmd/server/**"
       - "pkg/resources/register_generated.go"
       - "internal/middleware/**"
