@@ -7,6 +7,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,8 +17,42 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/rs/zerolog"
 	"github.com/spf13/viper"
 )
+
+func TestInitConfigSetsZerologLevel(t *testing.T) {
+	previousConfig, previousConfigFile := config, cfgFile
+	previousLevel, previousLogFlags := zerolog.GlobalLevel(), log.Flags()
+	t.Cleanup(func() {
+		config, cfgFile = previousConfig, previousConfigFile
+		zerolog.SetGlobalLevel(previousLevel)
+		log.SetFlags(previousLogFlags)
+		viper.Reset()
+	})
+	t.Setenv("METADATA_SERVICE_DEBUG", "")
+	cfgFile = filepath.Join(t.TempDir(), "metadata-service.yaml")
+	for _, tc := range []struct {
+		name          string
+		config        string
+		initial, want zerolog.Level
+	}{
+		{"default suppresses debug", "{}\n", zerolog.DebugLevel, zerolog.InfoLevel},
+		{"explicit debug", "debug: true\n", zerolog.InfoLevel, zerolog.DebugLevel},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			viper.Reset()
+			if err := os.WriteFile(cfgFile, []byte(tc.config), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			zerolog.SetGlobalLevel(tc.initial)
+			initConfig()
+			if got := zerolog.GlobalLevel(); got != tc.want {
+				t.Fatalf("global log level = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
 
 type stubSMDHealthReporter struct {
 	healthy bool
