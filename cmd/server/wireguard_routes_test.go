@@ -198,7 +198,12 @@ func TestWGInitReturnsPeerCreatedThroughAPI(t *testing.T) {
 	initWGInitTest(t)
 
 	router := chi.NewRouter()
-	registerWireGuardRoutes(router, newTestWireGuardController(t), nil)
+	smd := smdclient.NewMockSMDClient()
+	const componentID = "x1000c0s0b0n0"
+	smd.AddComponent(&smdclient.Component{ID: componentID, IP: "10.0.0.9", NID: 1000})
+	smd.AddComponent(&smdclient.Component{ID: "x1000c0s0b0n1", IP: "10.0.0.10", NID: 1001})
+	registerWireGuardRoutes(router, newTestWireGuardController(t), smd)
+	RegisterCloudInitRoutes(router, smd, NewStorageAdapter())
 
 	// Peers created through /wireguardpeers keep the key as the client sent it,
 	// which may be an equivalent but unnormalized encoding.
@@ -212,6 +217,21 @@ func TestWGInitReturnsPeerCreatedThroughAPI(t *testing.T) {
 	}
 	if payload.ClientVPNIP != "100.97.0.43" {
 		t.Fatalf("expected existing VPN IP 100.97.0.43, got %q", payload.ClientVPNIP)
+	}
+	metadata := httptest.NewRequest(http.MethodGet, "/meta-data", nil)
+	metadata.RemoteAddr = payload.ClientVPNIP + ":1234"
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, metadata)
+	if w.Code != http.StatusOK || !bytes.Contains(w.Body.Bytes(), []byte("instance-id: "+componentID)) {
+		t.Fatalf("expected metadata for %s over the reused VPN address, got %d %s", componentID, w.Code, w.Body)
+	}
+
+	conflict := callWGInit(t, router, testPublicKeyB, "10.0.0.10:1234")
+	if conflict.Code != http.StatusConflict {
+		t.Fatalf("expected an owner conflict, got %d %s", conflict.Code, conflict.Body)
+	}
+	if owner, err := smd.IDfromWGIP(payload.ClientVPNIP); err != nil || owner != componentID {
+		t.Fatalf("reused VPN mapping changed owner to %q: %v", owner, err)
 	}
 	assertWireGuardPeerCount(t, 1)
 }

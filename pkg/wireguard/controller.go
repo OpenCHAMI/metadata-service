@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"net"
+	"strings"
 	"sync"
 
 	"golang.org/x/crypto/curve25519"
@@ -265,6 +266,22 @@ func (c *Controller) ListenPort() int { return c.Device.ListenPortValue() }
 func (c *Controller) ServerIPString() string { return c.ServerIP.String() }
 
 // generateKeypair creates base64-encoded private and public keys compatible with wireguard-go IPC
+// NormalizePublicKey decodes a WireGuard public key and returns canonical base64.
+func NormalizePublicKey(publicKey string) (string, error) {
+	trimmed := strings.TrimSpace(publicKey)
+	if trimmed == "" {
+		return "", fmt.Errorf("public_key is required")
+	}
+	decoded, err := base64.StdEncoding.DecodeString(trimmed)
+	if err != nil {
+		return "", fmt.Errorf("public_key must be valid base64")
+	}
+	if len(decoded) != 32 {
+		return "", fmt.Errorf("public_key must decode to 32 bytes")
+	}
+	return base64.StdEncoding.EncodeToString(decoded), nil
+}
+
 func generateKeypair() (private string, public string, err error) {
 	// WireGuard keys are 32 bytes; encode base64
 	privBytes := make([]byte, 32)

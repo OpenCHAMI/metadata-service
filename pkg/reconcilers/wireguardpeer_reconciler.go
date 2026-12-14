@@ -13,6 +13,7 @@ import (
 
 	"github.com/openchami/fabrica/pkg/reconcile"
 	v1 "github.com/openchami/metadata-service/apis/cloud-init.openchami.io/v1"
+	"github.com/openchami/metadata-service/pkg/wireguard"
 )
 
 const (
@@ -53,8 +54,9 @@ func (r *WireGuardPeerReconciler) Reconcile(ctx context.Context, resource interf
 		return reconcile.Result{}, fmt.Errorf("decode WireGuardPeer: %w", err)
 	}
 
-	if strings.TrimSpace(peer.Spec.PublicKey) == "" {
-		return reconcile.Result{}, r.updateStatus(ctx, peer, wireGuardPeerPhaseError, "public_key is required", false)
+	publicKey, err := wireguard.NormalizePublicKey(peer.Spec.PublicKey)
+	if err != nil {
+		return reconcile.Result{}, r.updateStatus(ctx, peer, wireGuardPeerPhaseError, err.Error(), false)
 	}
 	if _, _, err := net.ParseCIDR(peer.Spec.AllowedIP); err != nil {
 		return reconcile.Result{}, r.updateStatus(ctx, peer, wireGuardPeerPhaseError, fmt.Sprintf("invalid allowed_ip %q: %v", peer.Spec.AllowedIP, err), false)
@@ -67,7 +69,7 @@ func (r *WireGuardPeerReconciler) Reconcile(ctx context.Context, resource interf
 		return reconcile.Result{}, nil
 	}
 
-	if err := r.controller.UpsertPeer(peer.Metadata.UID, peer.Spec.PublicKey, peer.Spec.AllowedIP); err != nil {
+	if err := r.controller.UpsertPeer(peer.Metadata.UID, publicKey, peer.Spec.AllowedIP); err != nil {
 		statusErr := r.updateStatus(ctx, peer, wireGuardPeerPhaseError, fmt.Sprintf("failed to upsert peer: %v", err), false)
 		if statusErr != nil {
 			return reconcile.Result{}, fmt.Errorf("upsert peer: %w (status update failed: %v)", err, statusErr)
