@@ -44,6 +44,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   TokenSmith failures, `ok` otherwise)
 - Public RFC 9727 API catalog at `GET`/`HEAD /.well-known/api-catalog`
 
+- Phone-home reports without WireGuard, emitted as bounded JSON CloudEvents to
+  stdout and the existing event bus; no notification store or query API (#68).
+- Correlated WireGuard shutdown-result events distinguish removal, an already
+  absent peer, controller failure, and disabled-controller skips.
+
 ### Changed
 
 - Upgraded Fabrica from v0.4.10 to v0.4.17 and Go to 1.27.5
@@ -73,6 +78,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ETags
 - `make generate` now runs the Fabrica version pinned in `go.mod` instead of
   `@latest`
+
+### Security
+
+- Phone-home cleanup requires a direct WireGuard peer whose transport address
+  matches the stored assignment and the active tunnel. Other callbacks are
+  report-only when allowed by the ingress policy.
 
 ### Fixed
 
