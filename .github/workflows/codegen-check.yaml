@@ -16,6 +16,8 @@ on:
       - "internal/middleware/**"
       - "internal/storage/**"
       - "pkg/client/**"
+      - "go.mod"
+      - "go.sum"
       - "Makefile"
       - ".github/workflows/codegen-check.yaml"
   workflow_dispatch:
