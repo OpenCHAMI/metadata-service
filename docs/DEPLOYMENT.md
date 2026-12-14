@@ -557,6 +557,9 @@ sudo systemctl start metadata-service
 See [`config.example.yaml`](../config.example.yaml) for a documented example
 configuration file.
 
+Configure the [inbound JWT verifier](inbound-security.md) before starting the
+server. Operator API authorization uses its own issuer, audience, and JWKS URL.
+
 ### Reverse proxy and WireGuard ingress
 
 Set `trusted_proxy_cidrs` to the addresses of the reverse proxies that connect

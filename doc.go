@@ -102,7 +102,7 @@ The service only uses the built-in mock SMD client when --mock-smd is set.
 Example workflow:
 
 	  # Start server with mock SMD
-	  go run ./cmd/server serve --host 127.0.0.1 --port 8888 --mock-smd --trusted-proxy-cidrs 127.0.0.1/32
+	  go run ./cmd/server serve --host 127.0.0.1 --port 8888 --mock-smd --insecure-development --trusted-proxy-cidrs 127.0.0.1/32
 
 		# Request metadata for a mock node IP
 		curl -H "X-Forwarded-For: 10.252.0.26" http://127.0.0.1:8888/meta-data
