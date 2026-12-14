@@ -111,7 +111,8 @@ func (m *mockWireGuardController) RemovePeerByID(peerID string) error {
 func TestWireGuardPeerReconcilerReconcileUpsertSuccess(t *testing.T) {
 	t.Parallel()
 
-	peer := newWireGuardPeerFixture("wireguardpeer-a", "8du8A89mlo7m1r8q4ScfGn6Af8Vx8gfX3E2qhW2C5VQ=", "100.97.0.2/32")
+	const publicKey = "8du8A89mlo7m1r8q4ScfGn6Af8Vx8gfX3E2qhW2C5VQ="
+	peer := newWireGuardPeerFixture("wireguardpeer-a", "  "+publicKey+"\n", "100.97.0.2/32")
 	client := newMockReconcileClient(peer)
 	controller := &mockWireGuardController{}
 	reconciler := NewWireGuardPeerReconciler(client, controller)
@@ -125,6 +126,9 @@ func TestWireGuardPeerReconcilerReconcileUpsertSuccess(t *testing.T) {
 	}
 	if controller.upsertCalls[0].peerID != peer.Metadata.UID {
 		t.Fatalf("expected upsert peerID %q, got %q", peer.Metadata.UID, controller.upsertCalls[0].peerID)
+	}
+	if controller.upsertCalls[0].publicKey != publicKey {
+		t.Fatalf("controller received noncanonical peer key %q", controller.upsertCalls[0].publicKey)
 	}
 
 	storedRaw, err := client.Get(context.Background(), "WireGuardPeer", peer.Metadata.UID)

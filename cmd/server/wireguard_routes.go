@@ -6,7 +6,6 @@ package main
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -57,7 +56,7 @@ func registerWireGuardRoutes(r chi.Router, controller *wireguard.Controller, smd
 			return
 		}
 
-		normalizedPublicKey, err := normalizeWireGuardPublicKey(req.PublicKey)
+		normalizedPublicKey, err := wireguard.NormalizePublicKey(req.PublicKey)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
@@ -68,6 +67,9 @@ func registerWireGuardRoutes(r chi.Router, controller *wireguard.Controller, smd
 		unlock := wgInitLocks.lock(normalizedPublicKey)
 		defer unlock()
 
+		clientIP := requestip.Peer(r).String()
+		requesterID := resolveRequesterIdentity(smd, clientIP)
+
 		if existing, found, err := findWireGuardPeerByPublicKey(r.Context(), normalizedPublicKey); err != nil {
 			http.Error(w, fmt.Sprintf("failed to check existing peer: %v", err), http.StatusInternalServerError)
 			return
@@ -76,6 +78,17 @@ func registerWireGuardRoutes(r chi.Router, controller *wireguard.Controller, smd
 			if parseErr != nil {
 				http.Error(w, parseErr.Error(), http.StatusInternalServerError)
 				return
+			}
+			if smd != nil && requesterID != "" && requesterID != clientIP {
+				if owner, err := smd.IDfromWGIP(vpnIP); err == nil && owner != "" && owner != requesterID {
+					http.Error(w, "WireGuard IP belongs to a different component", http.StatusConflict)
+					return
+				}
+				if err := smd.AddWGIP(requesterID, vpnIP); err != nil {
+					log.Printf("Warning: failed to persist WGIP in SMD for %s: %v", requesterID, err)
+					http.Error(w, "WireGuard IP mapping unavailable", http.StatusServiceUnavailable)
+					return
+				}
 			}
 			writeWGInitResponse(w, controller, existing.Metadata.UID, vpnIP)
 			return
@@ -86,9 +99,6 @@ func registerWireGuardRoutes(r chi.Router, controller *wireguard.Controller, smd
 			http.Error(w, fmt.Sprintf("failed to generate WireGuard peer UID: %v", err), http.StatusInternalServerError)
 			return
 		}
-
-		clientIP := requestip.Peer(r).String()
-		requesterID := resolveRequesterIdentity(smd, clientIP)
 
 		allowedCIDR, vpnIP, err := allocateWireGuardPeerCIDR(controller)
 		if err != nil {
@@ -190,27 +200,12 @@ func writeWGInitResponse(w http.ResponseWriter, controller *wireguard.Controller
 	_ = json.NewEncoder(w).Encode(resp)
 }
 
-func normalizeWireGuardPublicKey(publicKey string) (string, error) {
-	trimmed := strings.TrimSpace(publicKey)
-	if trimmed == "" {
-		return "", fmt.Errorf("public_key is required")
-	}
-	decoded, err := base64.StdEncoding.DecodeString(trimmed)
-	if err != nil {
-		return "", fmt.Errorf("public_key must be valid base64")
-	}
-	if len(decoded) != 32 {
-		return "", fmt.Errorf("public_key must decode to 32 bytes")
-	}
-	return base64.StdEncoding.EncodeToString(decoded), nil
-}
-
 // legacyWireGuardPeerUID returns the deterministic UID that /wg-init assigned
 // before it switched to TypeIDs: "wireguardpeer-" plus the first 16 hex
 // characters of the SHA-256 of the normalized public key. It is used only to
 // find peers created by earlier releases without scanning storage.
 func legacyWireGuardPeerUID(publicKey string) (string, error) {
-	normalized, err := normalizeWireGuardPublicKey(publicKey)
+	normalized, err := wireguard.NormalizePublicKey(publicKey)
 	if err != nil {
 		return "", err
 	}
@@ -259,7 +254,7 @@ func findWireGuardPeerByPublicKey(ctx context.Context, publicKey string) (*v1.Wi
 // wireGuardPublicKeysEqual reports whether stored, a public key as stored in a
 // peer's spec, encodes the same key as normalized.
 func wireGuardPublicKeysEqual(stored, normalized string) bool {
-	if candidate, err := normalizeWireGuardPublicKey(stored); err == nil {
+	if candidate, err := wireguard.NormalizePublicKey(stored); err == nil {
 		return candidate == normalized
 	}
 	return strings.TrimSpace(stored) == normalized
