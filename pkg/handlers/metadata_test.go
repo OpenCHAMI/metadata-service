@@ -47,6 +47,32 @@ func (m *mockStore) GetGroupData(name string) (*group.Group, error) {
 	return nil, fmt.Errorf("no data for group %s", name)
 }
 
+// mockStoreNoDefaults is a mock store that returns (nil, nil) for GetClusterDefaults
+// to simulate the case where no ClusterDefault resource is defined
+type mockStoreNoDefaults struct {
+	instanceInfo map[string]*handlers.InstanceInfo
+	groupData    map[string]*group.Group
+}
+
+func (m *mockStoreNoDefaults) GetClusterDefaults() (*handlers.ClusterDefaults, error) {
+	// Return (nil, nil) to simulate no ClusterDefault resource defined
+	return nil, nil
+}
+
+func (m *mockStoreNoDefaults) GetInstanceInfo(id string) (*handlers.InstanceInfo, error) {
+	if info, ok := m.instanceInfo[id]; ok {
+		return info, nil
+	}
+	return nil, fmt.Errorf("no instance info for %s", id)
+}
+
+func (m *mockStoreNoDefaults) GetGroupData(name string) (*group.Group, error) {
+	if data, ok := m.groupData[name]; ok {
+		return data, nil
+	}
+	return nil, fmt.Errorf("no data for group %s", name)
+}
+
 func TestMetaDataHandler(t *testing.T) {
 	// Setup mock SMD client
 	smd := smdclient.NewMockSMDClient()
@@ -948,6 +974,62 @@ func TestVendorDataHandler_Issue100_MissingGroupData(t *testing.T) {
 	}
 	if !strings.Contains(response, "compute.yaml") {
 		t.Error("Existing group should be in vendor-data include list")
+	}
+}
+
+// TestVendorDataHandler_NoClusterDefaults verifies that the handler does not panic
+// when GetClusterDefaults returns nil, nil (no ClusterDefault resource defined)
+func TestVendorDataHandler_NoClusterDefaults(t *testing.T) {
+	// Setup mock SMD client
+	smd := smdclient.NewMockSMDClient()
+	smd.AddComponent(&smdclient.Component{
+		ID:   "x1000c0s0b0n0",
+		NID:  1000,
+		Role: "compute",
+		IP:   "10.0.0.100",
+	})
+	smd.AddGroupMembership("x1000c0s0b0n0", []string{"compute"})
+
+	// Setup mock store with nil clusterDefaults that returns (nil, nil)
+	// This simulates the case where no ClusterDefault resource is defined
+	store := &mockStoreNoDefaults{
+		instanceInfo: map[string]*handlers.InstanceInfo{},
+		groupData: map[string]*group.Group{
+			"compute": {
+				Spec: group.GroupSpec{
+					Template: "#cloud-config\npackages: []\n",
+				},
+			},
+		},
+	}
+
+	handler := handlers.VendorDataHandler(smd, store)
+	req := httptest.NewRequest("GET", "/vendor-data", nil)
+	req.RemoteAddr = "10.0.0.100:12345"
+	w := httptest.NewRecorder()
+
+	// This should not panic
+	handler(w, req)
+
+	resp := w.Result()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("Expected status 200, got %d", resp.StatusCode)
+	}
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("Failed to read response body: %v", err)
+	}
+
+	response := string(body)
+
+	// Should have #include header with empty baseURL (just group name, no URL prefix)
+	if !strings.HasPrefix(response, "#include\n") {
+		t.Error("Response should start with #include")
+	}
+	// With empty baseURL, the include should be just the group name
+	if !strings.Contains(response, "/compute.yaml") {
+		t.Error("Expected compute.yaml in include list")
 	}
 }
 
