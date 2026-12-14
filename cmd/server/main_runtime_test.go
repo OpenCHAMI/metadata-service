@@ -253,7 +253,7 @@ func TestRunServerStartsAndShutsDownGracefully(t *testing.T) {
 
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- runServer(nil, nil)
+		errCh <- serveHTTP(context.Background(), inboundSecurityConfig{InsecureDevelopment: true})
 	}()
 
 	time.Sleep(200 * time.Millisecond)
