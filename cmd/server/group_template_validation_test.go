@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -44,16 +45,76 @@ write_files:
 {% endfor %}
 `
 
+const reportedNetworkTemplate = `#cloud-config
+write_files:
+{% for iface in ds.interfaces %}
+  {% if "10.22." in ip_info.ip %}
+  - path: /etc/NetworkManager/system-connections/ibp22s0.nmconnection
+    permissions: '0600'
+    content: |
+      [connection]
+      id=ibp22s0
+      type=infiniband
+      interface-name=ibp22s0
+
+      [infiniband]
+      transport-mode=datagram
+
+      [ipv4]
+      method=manual
+      addresses={{ ip_info.ip }}/16
+    {% endif %}
+  {% endfor %}
+`
+
 func TestGroupTemplateValidationHTTP(t *testing.T) {
+	// Issue #86 uses ip_info inside an iface loop without binding ip_info.
+	// A loop over that interface's IP addresses supplies the missing binding.
+	boundNetworkTemplate := strings.Replace(reportedNetworkTemplate,
+		`  {% if "10.22." in ip_info.ip %}`,
+		"  {% for ip_info in iface.ip_addresses %}\n    {% if \"10.22.\" in ip_info.ip %}", 1)
+	boundNetworkTemplate = strings.Replace(boundNetworkTemplate, "  {% endfor %}", "  {% endfor %}\n{% endfor %}", 1)
+	reportedMetadata := map[string]string{"cluster": "cardinal", "ip_info": "", "ip_info.ip": ""}
 	tests := []struct {
 		name     string
 		template string
+		metadata map[string]string
 		status   int
 		missing  string
+		required []string
 	}{
-		{"nested template without fake metadata", nestedNetworkTemplate, http.StatusCreated, ""},
-		{"unknown external variable", nestedNetworkTemplate + "{{ absent.value }}", http.StatusBadRequest, "absent.value"},
-		{"loop variable used after its scope", nestedNetworkTemplate + "{{ iface.name }}", http.StatusBadRequest, "iface.name"},
+		{
+			name:     "nested template without fake metadata",
+			template: nestedNetworkTemplate,
+			status:   http.StatusCreated,
+			required: []string{"ds", "ds.meta_data.instance_data.v1.vendor_data.interfaces"},
+		},
+		{
+			name:     "unknown external variable",
+			template: nestedNetworkTemplate + "{{ absent.value }}",
+			status:   http.StatusBadRequest,
+			missing:  "absent.value",
+		},
+		{
+			name:     "loop variable used after its scope",
+			template: nestedNetworkTemplate + "{{ iface.name }}",
+			status:   http.StatusBadRequest,
+			missing:  "iface.name",
+		},
+		{
+			name:     "issue 86 template with unbound ip_info",
+			template: reportedNetworkTemplate,
+			metadata: reportedMetadata,
+			status:   http.StatusBadRequest,
+			missing:  "ip_info.ip",
+		},
+		{
+			name:     "issue 86 template with scoped ip_info",
+			template: boundNetworkTemplate,
+			metadata: map[string]string{"cluster": "cardinal"},
+			status:   http.StatusCreated,
+			required: []string{"ds", "ds.interfaces"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -64,16 +125,20 @@ func TestGroupTemplateValidationHTTP(t *testing.T) {
 			}
 			saveClusterDefaultsFixture(t, "clusterdefaults-test", "test", "http://example.com", time.Now())
 			smd := smdclient.NewMockSMDClient()
-			smd.AddComponent(&smdclient.Component{ID: "x1000c0s0b0n0", IP: "192.0.2.10", NID: 1})
 			smd.AddGroupMembership("x1000c0s0b0n0", []string{"cardinal-compute"})
 			router := chi.NewRouter()
 			RegisterGeneratedRoutes(router)
 			RegisterCloudInitRoutes(router, smd, NewStorageAdapter())
 			server := httptest.NewServer(router)
 			t.Cleanup(server.Close)
+			peerIP, _, err := net.SplitHostPort(server.Listener.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			smd.AddComponent(&smdclient.Component{ID: "x1000c0s0b0n0", IP: peerIP, NID: 1})
 			group := v1.Group{
 				Metadata: fabrica.Metadata{Name: "cardinal-compute"},
-				Spec:     v1.GroupSpec{Template: tt.template, OSVersion: "rhel-9"},
+				Spec:     v1.GroupSpec{Template: tt.template, MetaData: tt.metadata, OSVersion: "rhel-9"},
 			}
 			payload, err := json.Marshal(group)
 			if err != nil {
@@ -114,7 +179,7 @@ func TestGroupTemplateValidationHTTP(t *testing.T) {
 			if err := json.Unmarshal(body, &created); err != nil {
 				t.Fatal(err)
 			}
-			if !created.Status.Valid || !slices.Equal(created.Status.RequiredVariables, []string{"ds", "ds.meta_data.instance_data.v1.vendor_data.interfaces"}) {
+			if !created.Status.Valid || !slices.Equal(created.Status.RequiredVariables, tt.required) {
 				t.Fatalf("unexpected validation status: %+v", created.Status)
 			}
 
@@ -122,7 +187,6 @@ func TestGroupTemplateValidationHTTP(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			get.Header.Set("X-Forwarded-For", "192.0.2.10")
 			served, err := server.Client().Do(get)
 			if err != nil {
 				t.Fatal(err)
