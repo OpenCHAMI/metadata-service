@@ -4,6 +4,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -17,6 +18,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/openchami/fabrica/pkg/events"
 	fabricaStorage "github.com/openchami/fabrica/pkg/storage"
+	v1 "github.com/openchami/metadata-service/apis/cloud-init.openchami.io/v1"
 	"github.com/openchami/metadata-service/internal/requestip"
 	"github.com/openchami/metadata-service/internal/storage"
 	"github.com/openchami/metadata-service/pkg/notifications"
@@ -25,6 +27,8 @@ import (
 )
 
 const maxPhoneHomeBody = 16 << 10
+
+var errPhoneHomePeerOwnership = errors.New("phone-home does not own WireGuard peer")
 
 func registerPhoneHomeRoute(r chi.Router, controller *wireguard.Controller, smd smdclient.SMDClient) {
 	r.Post("/phone-home/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -39,25 +43,21 @@ func registerPhoneHomeRoute(r chi.Router, controller *wireguard.Controller, smd 
 			receipt.TransportIP = peerAddress.String()
 		}
 		receipt.IdentityBasis = "reported"
-		var peerUID string
+		var peer *v1.WireGuardPeer
 		if controller != nil && !requestip.ViaProxy(r) && controller.Network.Contains(ip) {
-			peerUID, err = resolvePhoneHomePeerUID(r.Context(), receipt.NodeID, smd)
+			peerUID, err := resolvePhoneHomePeerUID(r.Context(), receipt.NodeID, smd)
 			if err != nil {
 				http.Error(w, "unable to resolve WireGuard peer", http.StatusInternalServerError)
 				return
 			}
-			peer, loadErr := storage.LoadWireGuardPeer(r.Context(), peerUID)
-			if loadErr != nil && !errors.Is(loadErr, fabricaStorage.ErrNotFound) {
+			peer, err = storage.LoadWireGuardPeer(r.Context(), peerUID)
+			if err != nil && !errors.Is(err, fabricaStorage.ErrNotFound) {
 				http.Error(w, "unable to load WireGuard peer", http.StatusInternalServerError)
 				return
 			}
 			if peer != nil {
-				allowedIP, parseErr := vpnIPFromAllowedCIDR(peer.Spec.AllowedIP)
-				sourceMatchesIntent := parseErr == nil && ip.Equal(net.ParseIP(allowedIP))
-				vpnIP, active := controller.GetPeerVPNIP(peerUID)
-				sourceMatchesTunnel := active && ip.Equal(net.ParseIP(vpnIP))
-				if !sourceMatchesIntent || !sourceMatchesTunnel {
-					http.Error(w, "phone-home does not own WireGuard peer", http.StatusForbidden)
+				if !phoneHomeOwnsPeer(controller, ip, peerUID, peer) {
+					http.Error(w, errPhoneHomePeerOwnership.Error(), http.StatusForbidden)
 					return
 				}
 				receipt.IdentityBasis = "wireguard_address"
@@ -71,29 +71,25 @@ func registerPhoneHomeRoute(r chi.Router, controller *wireguard.Controller, smd 
 			log.Printf("Phone-home notification enqueue failed: %v", emitErr)
 		}
 		// A report received outside the caller's tunnel cannot request peer removal.
-		if receipt.PeerUID == "" {
+		if peer == nil {
 			w.WriteHeader(http.StatusOK)
-			return
-		}
-		peer, err := storage.LoadWireGuardPeer(r.Context(), peerUID)
-		if errors.Is(err, fabricaStorage.ErrNotFound) {
-			w.WriteHeader(http.StatusOK)
-			return
-		}
-		if err != nil {
-			http.Error(w, "unable to load WireGuard peer", http.StatusInternalServerError)
 			return
 		}
 		if !events.AreLifecycleEventsEnabled() || events.GetGlobalEventBus() == nil {
 			http.Error(w, "WireGuard shutdown eventing unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		if err := storage.DeleteWireGuardPeer(r.Context(), peerUID); err != nil {
-			if !errors.Is(err, fabricaStorage.ErrNotFound) {
+		peerUID := receipt.PeerUID
+		removed, err := deletePhoneHomePeer(r.Context(), controller, ip, peerUID, peer)
+		if err != nil {
+			switch {
+			case errors.Is(err, fabricaStorage.ErrNotFound):
+				w.WriteHeader(http.StatusOK)
+			case errors.Is(err, errPhoneHomePeerOwnership):
+				http.Error(w, errPhoneHomePeerOwnership.Error(), http.StatusForbidden)
+			default:
 				http.Error(w, "unable to delete WireGuard peer intent", http.StatusInternalServerError)
-				return
 			}
-			w.WriteHeader(http.StatusOK)
 			return
 		}
 		details := notifications.Shutdown{
@@ -101,16 +97,35 @@ func registerPhoneHomeRoute(r chi.Router, controller *wireguard.Controller, smd 
 		}
 		metadata := map[string]interface{}{"phoneHomeID": receipt.NodeID, "shutdown": details}
 		if err := events.PublishResourceDeleted(
-			r.Context(), "WireGuardPeer", peerUID, peer.Metadata.Name, metadata,
+			r.Context(), "WireGuardPeer", peerUID, removed.Metadata.Name, metadata,
 		); err != nil {
 			// Failed enqueue must not strand an active tunnel without its intent.
-			if restoreErr := storage.SaveWireGuardPeer(r.Context(), peer); restoreErr != nil {
+			if restoreErr := storage.SaveWireGuardPeer(context.WithoutCancel(r.Context()), removed); restoreErr != nil {
 				log.Printf("Failed to restore WireGuard peer intent after enqueue failure: %v", restoreErr)
 			}
 			http.Error(w, "unable to queue WireGuard shutdown; retry phone-home", http.StatusServiceUnavailable)
 			return
 		}
 		w.WriteHeader(http.StatusOK)
+	})
+}
+
+func phoneHomeOwnsPeer(controller *wireguard.Controller, ip net.IP, uid string, peer *v1.WireGuardPeer) bool {
+	allowedIP, err := vpnIPFromAllowedCIDR(peer.Spec.AllowedIP)
+	vpnIP, active := controller.GetPeerVPNIP(uid)
+	return err == nil && ip.Equal(net.ParseIP(allowedIP)) && active && ip.Equal(net.ParseIP(vpnIP))
+}
+
+// A peer assignment can change while the receipt is emitted. Verify it against
+// current storage and the controller inside Fabrica's mutation guard.
+func deletePhoneHomePeer(ctx context.Context, controller *wireguard.Controller, ip net.IP, uid string, observed *v1.WireGuardPeer) (*v1.WireGuardPeer, error) {
+	return storage.MutateWireGuardPeer(ctx, uid, func(current *v1.WireGuardPeer) (bool, error) {
+		if current.Spec.PublicKey != observed.Spec.PublicKey ||
+			!current.Metadata.CreatedAt.Equal(observed.Metadata.CreatedAt) ||
+			!phoneHomeOwnsPeer(controller, ip, uid, current) {
+			return false, errPhoneHomePeerOwnership
+		}
+		return true, nil
 	})
 }
 
