@@ -140,7 +140,7 @@ func TestMetaDataHandlerRejectsAmbiguousManagementIP(t *testing.T) {
 	service := smdclient.NewSMDIntegrationService(backend, smdclient.IntegrationOptions{})
 	store := &integrationStore{clusterDefaults: &handlers.ClusterDefaults{}}
 	req := httptest.NewRequest(http.MethodGet, "/meta-data", nil)
-	req.Header.Set("X-Forwarded-For", ip)
+	req.RemoteAddr = ip + ":12345"
 	w := httptest.NewRecorder()
 	handlers.MetaDataHandler(service, store).ServeHTTP(w, req)
 
