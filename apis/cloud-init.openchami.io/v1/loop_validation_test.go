@@ -83,6 +83,16 @@ func TestGroupValidateLoopScope(t *testing.T) {
 			required: []string{"ds", "ds.interfaces"},
 		},
 		{
+			name:     "parenthesized if else does not end loop scope",
+			template: `{% for iface in ds.interfaces %}{% if(iface.enabled) %}{{ iface.name }}{% else %}{{ iface.mac }}{% endif %}{{ iface.name }}{% endfor %}`,
+			required: []string{"ds", "ds.interfaces"},
+		},
+		{
+			name:     "numeric literals are not paths",
+			template: `{{ -1 }} {{ -1.5 }} {{ +2 }} {{ 1 }} {{ 1.5 }} {{- -2.5 -}} {{- ds.hostname -}}`,
+			required: []string{"ds", "ds.hostname"},
+		},
+		{
 			name:     "loop builtin is local within the body",
 			template: `{% for iface in ds.interfaces %}{{ loop.index }} {{ iface.name }}{% endfor %}`,
 			required: []string{"ds", "ds.interfaces"},

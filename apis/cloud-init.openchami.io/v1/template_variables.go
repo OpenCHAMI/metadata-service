@@ -8,12 +8,13 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode"
 )
 
 var (
 	templateTagPattern    = regexp.MustCompile(`(?s)\{\{.*?\}\}|\{%.*?%\}|\{#.*?#\}`)
 	templateRawEndPattern = regexp.MustCompile(`\{%[-+]?\s*endraw\s*[-+]?%\}`)
-	templatePathPattern   = regexp.MustCompile(`^[a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)*$`)
+	templatePathPattern   = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*(?:\.[a-zA-Z0-9_]+)*$`)
 	templateForPattern    = regexp.MustCompile(`^for\s+([a-zA-Z_][a-zA-Z0-9_]*(?:\s*,\s*[a-zA-Z_][a-zA-Z0-9_]*)*)\s+in\s+(.+)$`)
 )
 
@@ -40,8 +41,14 @@ func extractTemplateVariables(tmpl string) []string {
 		if strings.HasPrefix(tag, "{#") {
 			continue
 		}
-		content := strings.TrimSpace(tag[2 : len(tag)-2])
-		content = strings.TrimSpace(strings.Trim(content, "+-"))
+		content := tag[2 : len(tag)-2]
+		if len(content) > 0 && strings.ContainsRune("+-", rune(content[0])) {
+			content = content[1:]
+		}
+		if len(content) > 0 && strings.ContainsRune("+-", rune(content[len(content)-1])) {
+			content = content[:len(content)-1]
+		}
+		content = strings.TrimSpace(content)
 		if strings.HasPrefix(tag, "{{") {
 			addTemplateVariable(variables, bindings, content)
 			continue
@@ -65,11 +72,13 @@ func extractTemplateVariables(tmpl string) []string {
 			blocks = append(blocks, templateBlock{kind: "for", targets: targets, active: true})
 			continue
 		}
-		fields := strings.Fields(content)
-		if len(fields) == 0 {
-			continue
+		keyword := content
+		if end := strings.IndexFunc(content, func(r rune) bool {
+			return r == '(' || unicode.IsSpace(r)
+		}); end >= 0 {
+			keyword = content[:end]
 		}
-		switch fields[0] {
+		switch keyword {
 		case "if":
 			blocks = append(blocks, templateBlock{kind: "if"})
 		case "else":
@@ -81,7 +90,7 @@ func extractTemplateVariables(tmpl string) []string {
 				}
 			}
 		case "endif", "endfor":
-			if len(blocks) > 0 && "end"+blocks[len(blocks)-1].kind == fields[0] {
+			if len(blocks) > 0 && "end"+blocks[len(blocks)-1].kind == keyword {
 				block := blocks[len(blocks)-1]
 				if block.active {
 					changeTemplateBindings(bindings, block.targets, -1)
