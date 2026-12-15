@@ -30,6 +30,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Update dashboards and alerts, or they will stop matching.
 - Clients that create resources without a `spec` must send one; a missing or
   `null` `spec` now returns HTTP 400.
+- When creating resources with the standalone generated CLI, pass the full
+  request envelope, including `metadata` and `spec`, to `--spec` or stdin.
+  Use `metadata.name` to name a group.
 - Treat UIDs as opaque strings.
 
 ### Added
@@ -41,7 +44,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Upgraded Fabrica from v0.4.10 to v0.4.15 and Go to 1.26.10
+- Upgraded Fabrica from v0.4.10 to v0.4.16 and Go to 1.27.5
+- Generated clients can supply an `If-Match` value for conditional writes.
+  Fabrica normalizes resource timestamps to microseconds. Clients should
+  refresh cached ETags after an upgrade before resuming conditional writes.
 - Adopted Fabrica's generated feature loader: storage, event bus, and metrics
   startup now live in generated `cmd/server/features_generated.go`, so
   `.fabrica.yaml` feature changes no longer require editing `main.go`.

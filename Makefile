@@ -83,15 +83,15 @@ endif
 	$(FABRICA_ENV) $(FABRICA_CMD) generate $(FABRICA_SOURCE_ARG) $(FABRICA_FORCE_FLAG)
 
 generate-check: ## Verify generated code is up-to-date
-	@if ! git diff --quiet || ! git diff --cached --quiet; then \
+	@if test -n "$$(git status --porcelain --untracked-files=all)"; then \
 		echo "Working tree must be clean before running generate-check."; \
 		echo "Commit or stash local changes, then re-run make generate-check."; \
 		exit 2; \
 	fi
 	@$(MAKE) generate LOCAL_FABRICA="$(LOCAL_FABRICA)" >/dev/null
-	@if ! git diff --quiet; then \
+	@if test -n "$$(git status --porcelain --untracked-files=all)"; then \
 		echo "Generated files are out of date. Run 'make generate' and commit results."; \
-		git --no-pager diff --stat; \
+		git status --short --untracked-files=all; \
 		exit 1; \
 	fi
 
