@@ -94,6 +94,13 @@ instance_data:
         green:
           description: Green nodes
           color: green
+      instance:
+        labels:
+          app: my-application
+          env: production
+        annotations:
+          description: Production compute node
+          owner: platform-team
 ```
 
 ### `/user-data`
@@ -197,9 +204,22 @@ users:
       - {{ key }}{% endfor %}
 ```
 
+**Instance Metadata (Labels & Annotations):**
+- `{{ ds.vendor_data.instance.labels }}` - Map of instance labels
+- `{{ ds.vendor_data.instance.annotations }}` - Map of instance annotations
+
+Example access:
+```yaml
+write_files:
+  - path: /etc/node-labels
+    content: |
+      APP={{ ds.vendor_data.instance.labels.app }}
+      ENV={{ ds.vendor_data.instance.labels.env }}
+```
+
 **Full Metadata Access:**
 - `{{ ds.meta_data }}` - Complete metadata document as nested YAML
-- `{{ ds.vendor_data }}` - Vendor-specific data including group metadata
+- `{{ ds.vendor_data }}` - Vendor-specific data including group metadata and instance labels/annotations
 
 **Custom Variables:**
 Access custom keys from `Group.Spec.MetaData` directly by name:
@@ -277,6 +297,8 @@ Relevant fields from `InstanceInfo.Spec`
 - `hostname`
 - `cloud_init_base_url`
 - `public_keys`
+- `metadata.labels` - Instance labels (map[string]string)
+- `metadata.annotations` - Instance annotations (map[string]string)
 
 ### Group
 

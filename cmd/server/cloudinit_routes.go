@@ -106,6 +106,7 @@ func (s *StorageAdapter) GetInstanceInfo(id string) (*handlers.InstanceInfo, err
 		Hostname:         ii.Spec.Hostname,
 		CloudInitBaseURL: ii.Spec.CloudInitBaseURL,
 		PublicKeys:       ii.Spec.PublicKeys,
+		Metadata:         ii.Metadata,
 	}, nil
 }
 
