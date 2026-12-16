@@ -25,7 +25,7 @@ import (
 const nestedNetworkTemplate = `## template: jinja
 #cloud-config
 write_files:
-{% for iface in ds.meta_data.instance_data.v1.vendor_data.interfaces %}
+{% for iface in ds.meta_data.instance_data.vendor_data.interfaces %}
   {% for ip_info in iface.ip_addresses %}
     {% if "10.22." in ip_info.ip %}
   - path: /etc/NetworkManager/system-connections/ibp22s0.nmconnection
@@ -84,8 +84,15 @@ func TestGroupTemplateValidationHTTP(t *testing.T) {
 		required []string
 	}{
 		{
-			name:     "nested template without fake metadata",
+			name:     "nested template with the NoCloud interface path",
 			template: nestedNetworkTemplate,
+			status:   http.StatusCreated,
+			required: []string{"ds", "ds.meta_data.instance_data.vendor_data.interfaces"},
+		},
+		{
+			name: "nested template with the versioned interface path",
+			template: strings.Replace(nestedNetworkTemplate, "instance_data.vendor_data",
+				"instance_data.v1.vendor_data", 1),
 			status:   http.StatusCreated,
 			required: []string{"ds", "ds.meta_data.instance_data.v1.vendor_data.interfaces"},
 		},

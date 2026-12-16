@@ -147,15 +147,17 @@ disable_root: false
 func TestGroupValidateExcludesInterfaces(t *testing.T) {
 	t.Parallel()
 
-	// Test that "interfaces" and "ds.*" are excluded from required variables
-	// Templates can reference ds.interfaces directly without custom metadata
+	const interfacesPath = "ds.meta_data.instance_data.vendor_data.interfaces"
 	group := &Group{
 		Spec: GroupSpec{
-			Template: `#cloud-config
-# Template uses ds.interfaces for network configuration
-{% for iface in ds.interfaces %}
-interface: {{ iface.name }}
-{% endfor %}
+			Template: `## template: jinja
+#cloud-config
+runcmd:
+{%- for iface in ds.meta_data.instance_data.vendor_data.interfaces %}
+  {%- if "10.22." in iface.ip %}
+  - echo {{ iface.ip }}
+  {%- endif %}
+{%- endfor %}
 custom_var: {{ my_custom_value }}
 `,
 			MetaData: map[string]string{
@@ -165,11 +167,11 @@ custom_var: {{ my_custom_value }}
 	}
 
 	if err := group.Validate(context.Background()); err != nil {
-		t.Fatalf("Validate() returned error for ds.interfaces template: %v", err)
+		t.Fatalf("Validate() returned error for %s: %v", interfacesPath, err)
 	}
 
 	if !group.Status.Valid {
-		t.Fatalf("expected group with ds.interfaces to be valid, got status: %+v", group.Status)
+		t.Fatalf("expected group with %s to be valid, got status: %+v", interfacesPath, group.Status)
 	}
 
 	required := make(map[string]bool, len(group.Status.RequiredVariables))
@@ -178,15 +180,14 @@ custom_var: {{ my_custom_value }}
 	}
 
 	// Loop variable "iface" and its properties should be excluded
-	for _, excluded := range []string{"iface", "iface.name"} {
+	for _, excluded := range []string{"iface", "iface.ip"} {
 		if required[excluded] {
 			t.Fatalf("expected loop variable %q to be excluded from required variables, got %v", excluded, group.Status.RequiredVariables)
 		}
 	}
 
-	// ds.interfaces should be in required list but pass validation
-	if !required["ds.interfaces"] {
-		t.Fatalf("expected required variables to contain %q, got %v", "ds.interfaces", group.Status.RequiredVariables)
+	if !required[interfacesPath] {
+		t.Fatalf("expected required variables to contain %q, got %v", interfacesPath, group.Status.RequiredVariables)
 	}
 
 	// Custom variable should still be required

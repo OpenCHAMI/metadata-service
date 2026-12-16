@@ -214,6 +214,7 @@ Templates are rendered by the cloud-init *client* (not this server), and follow 
 
 **Example:**
 ```yaml
+## template: jinja
 #cloud-config
 hostname: {{ hostname }}
 write_files:
@@ -232,15 +233,15 @@ write_files:
 - `hostname`, `local_hostname`, `instance_id`
 - `cluster_name`, `cloud_provider`, `region`
 - `nid`, `role`, `mac`, `ip`
-- `interfaces` (array of interface objects)
 - `public_keys` (array of SSH public keys)
 
 **Nested objects:**
-- `vendor_data` - Full vendor_data structure from `/meta-data`
-- `meta_data` - Full cloud-init metadata document
+- `ds.meta_data` is the NoCloud metadata document.
+- `ds.meta_data.instance_data.vendor_data` contains vendor data, including the
+  `interfaces` array when the node has interface data.
 - Custom keys from `Group.Spec.MetaData`
 
-See [Cloud-Init Template Context](../CLOUDINIT.md#template-context) for complete reference.
+See [Cloud-Init Template Variables](../CLOUDINIT.md#template-variables) for more examples.
 
 ### How do I debug template rendering?
 
@@ -274,9 +275,9 @@ Yes, and this is actually a feature of the cloud-init *client*. The Jinja templa
 
 **Conditionals:**
 ```yaml
-{% if ds.meta_data.instance_data.v1.vendor_data.role == "Compute" %}
+{% if ds.meta_data.instance_data.vendor_data.role == "Compute" %}
 scheduler: slurm
-{% elif ds.meta_data.instance_data.v1.vendor_data.role == "Storage" %}
+{% elif ds.meta_data.instance_data.vendor_data.role == "Storage" %}
 filesystem: lustre
 {% else %}
 type: other
@@ -286,7 +287,7 @@ type: other
 **Loops:**
 ```yaml
 interfaces:
-{% for iface in ds.meta_data.instance_data.v1.vendor_data.interfaces %}
+{% for iface in ds.meta_data.instance_data.vendor_data.interfaces %}
   - name: {{ iface.name }}
     mac: {{ iface.mac }}
     ip: {{ iface.ip }}
@@ -311,7 +312,8 @@ Filters, calls, indexing and compound expressions are not fully checked.
 Iteration variables such as `iface` and `ip_info`, their properties, and the
 special `loop` variable are local to the loop body. They do not belong in
 `spec.metaData`. Nested loops and whitespace-control forms such as
-`{%- for iface in ds.interfaces -%}` are supported by these checks. A loop's
+`{%- for iface in ds.meta_data.instance_data.vendor_data.interfaces -%}` are
+supported by these checks. A loop's
 iterable is checked before its target is bound; references before/after the loop
 or in its `else` branch still need an outer binding or supplied metadata.
 An `if`/`else` inside the loop does not end the loop's scope.

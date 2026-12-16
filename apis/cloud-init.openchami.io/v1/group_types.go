@@ -160,6 +160,7 @@ func sampleMetadata() map[string]any {
 			"hostname":       "test-host",
 			"cluster-name":   "test-cluster",
 			"instance_data": map[string]any{
+				"vendor_data": vendordata,
 				"v1": map[string]any{
 					"cloud_name":        "OpenCHAMI",
 					"availability_zone": "us-west-1a",

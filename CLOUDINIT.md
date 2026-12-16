@@ -45,8 +45,9 @@ Current behavior
 - Prefers a stored WireGuard IP to component lookup before falling back to direct IP lookup
 - Prefers HMN data when choosing the boot IP and MAC for a component with multiple interfaces
 - Includes every group membership in `instance_data.v1.vendor_data.groups`, even if a group has no template
+- Exposes the same vendor data at `instance_data.vendor_data` and `instance_data.v1.vendor_data`
 
-Example response
+Example response showing the versioned vendor data
 
 ```yaml
 instance-id: x1000c0s0b0n0
@@ -160,7 +161,7 @@ Returns the rendered template for a group the node belongs to.
 
 Current behavior
 - Rejects requests for groups the node is not a member of
-- Renders the stored plain-text template with merged runtime metadata
+- Serves the stored template for cloud-init to render on the node
 - Uses the same identity resolution path as `/meta-data`
 
 ## Template Variables
@@ -169,7 +170,8 @@ Group templates access runtime data through the `ds` (datasource) namespace, fol
 
 ### Available Template Variables
 
-Templates use Pongo2 (Jinja2-compatible) syntax. All variables are accessed via the `ds` prefix:
+Start the file with `## template: jinja` so cloud-init renders it. Use the
+`ds` prefix to access NoCloud datasource fields.
 
 **Identity & Networking:**
 - `{{ ds.hostname }}` - Generated hostname (e.g., `tc1000`)
@@ -179,7 +181,7 @@ Templates use Pongo2 (Jinja2-compatible) syntax. All variables are accessed via 
 - `{{ ds.role }}` - Node role from SMD (e.g., `compute`)
 - `{{ ds.mac }}` - Primary MAC address
 - `{{ ds.ip }}` - Primary IP address
-- `{{ ds.interfaces }}` - List of network interfaces with MAC/IP/network
+- `{{ ds.meta_data.instance_data.vendor_data.interfaces }}` - List of network interfaces with MAC/IP/network
 
 **Cluster Configuration:**
 - `{{ ds.cluster_name }}` - Full cluster name (e.g., `production`)
@@ -199,7 +201,7 @@ users:
 
 **Full Metadata Access:**
 - `{{ ds.meta_data }}` - Complete metadata document as nested YAML
-- `{{ ds.vendor_data }}` - Vendor-specific data including group metadata
+- `{{ ds.meta_data.instance_data.vendor_data }}` - Vendor-specific data including group metadata
 
 **Custom Variables:**
 Access custom keys from `Group.Spec.MetaData` directly by name:
@@ -211,6 +213,7 @@ scheduler: {{ scheduler }}
 ### Example Template
 
 ```yaml
+## template: jinja
 #cloud-config
 hostname: {{ ds.hostname }}
 fqdn: {{ ds.hostname }}.{{ ds.cluster_name }}.local
