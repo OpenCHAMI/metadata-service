@@ -9,7 +9,7 @@ go 1.27.5
 require (
 	github.com/getkin/kin-openapi v0.149.0
 	github.com/go-chi/chi/v5 v5.4.0
-	github.com/openchami/fabrica v0.4.16
+	github.com/openchami/fabrica v0.4.17
 	github.com/openchami/tokensmith v0.4.1
 	github.com/prometheus/client_golang v1.23.2
 	github.com/rs/zerolog v1.34.0
