@@ -977,9 +977,7 @@ func TestVendorDataHandler_Issue100_MissingGroupData(t *testing.T) {
 	}
 }
 
-// TestVendorDataHandler_NoClusterDefaults verifies that the handler does not panic
-// when GetClusterDefaults returns nil, nil (no ClusterDefault resource defined)
-func TestVendorDataHandler_NoClusterDefaults(t *testing.T) {
+func TestVendorDataHandler_BaseURL(t *testing.T) {
 	// Setup mock SMD client
 	smd := smdclient.NewMockSMDClient()
 	smd.AddComponent(&smdclient.Component{
@@ -990,46 +988,69 @@ func TestVendorDataHandler_NoClusterDefaults(t *testing.T) {
 	})
 	smd.AddGroupMembership("x1000c0s0b0n0", []string{"compute"})
 
-	// Setup mock store with nil clusterDefaults that returns (nil, nil)
-	// This simulates the case where no ClusterDefault resource is defined
-	store := &mockStoreNoDefaults{
-		instanceInfo: map[string]*handlers.InstanceInfo{},
-		groupData: map[string]*group.Group{
-			"compute": {
-				Spec: group.GroupSpec{
-					Template: "#cloud-config\npackages: []\n",
-				},
-			},
+	const template = "#cloud-config\npackages: []\n"
+	const configError = "vendor-data requires an absolute HTTP(S) base URL\n"
+	tests := []struct {
+		name        string
+		clusterURL  string
+		instanceURL string
+		template    string
+		wantStatus  int
+		wantBody    string
+	}{
+		{
+			name: "missing defaults with template", template: template,
+			wantStatus: http.StatusInternalServerError, wantBody: configError,
+		},
+		{
+			name:       "missing defaults without template",
+			wantStatus: http.StatusOK, wantBody: "#include\n",
+		},
+		{
+			name: "instance URL without defaults", instanceURL: "https://node.example/metadata/", template: template,
+			wantStatus: http.StatusOK, wantBody: "#include\nhttps://node.example/metadata/compute.yaml\n",
+		},
+		{
+			name: "cluster URL with proxy prefix", clusterURL: "http://cluster.example/metadata/", template: template,
+			wantStatus: http.StatusOK, wantBody: "#include\nhttp://cluster.example/metadata/compute.yaml\n",
+		},
+		{
+			name: "instance URL overrides defaults", clusterURL: "https://cluster.example", instanceURL: "https://node.example", template: template,
+			wantStatus: http.StatusOK, wantBody: "#include\nhttps://node.example/compute.yaml\n",
+		},
+		{
+			name: "relative cluster URL", clusterURL: "/metadata", template: template,
+			wantStatus: http.StatusInternalServerError, wantBody: configError,
+		},
+		{
+			name: "file URL override", clusterURL: "https://cluster.example", instanceURL: "file:///metadata", template: template,
+			wantStatus: http.StatusInternalServerError, wantBody: configError,
 		},
 	}
-
-	handler := handlers.VendorDataHandler(smd, store)
-	req := httptest.NewRequest("GET", "/vendor-data", nil)
-	req.RemoteAddr = "10.0.0.100:12345"
-	w := httptest.NewRecorder()
-
-	// This should not panic
-	handler(w, req)
-
-	resp := w.Result()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("Expected status 200, got %d", resp.StatusCode)
-	}
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		t.Fatalf("Failed to read response body: %v", err)
-	}
-
-	response := string(body)
-
-	// Should have #include header with empty baseURL (just group name, no URL prefix)
-	if !strings.HasPrefix(response, "#include\n") {
-		t.Error("Response should start with #include")
-	}
-	// With empty baseURL, the include should be just the group name
-	if !strings.Contains(response, "/compute.yaml") {
-		t.Error("Expected compute.yaml in include list")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			data := &mockStore{
+				instanceInfo: map[string]*handlers.InstanceInfo{},
+				groupData: map[string]*group.Group{
+					"compute": {Spec: group.GroupSpec{Template: tt.template}},
+				},
+			}
+			if tt.instanceURL != "" {
+				data.instanceInfo["x1000c0s0b0n0"] = &handlers.InstanceInfo{CloudInitBaseURL: tt.instanceURL}
+			}
+			var store handlers.Store = &mockStoreNoDefaults{instanceInfo: data.instanceInfo, groupData: data.groupData}
+			if tt.clusterURL != "" {
+				data.clusterDefaults = &handlers.ClusterDefaults{BaseURL: tt.clusterURL}
+				store = data
+			}
+			req := httptest.NewRequest(http.MethodGet, "/vendor-data", nil)
+			req.RemoteAddr = "10.0.0.100:12345"
+			w := httptest.NewRecorder()
+			handlers.VendorDataHandler(smd, store)(w, req)
+			if w.Code != tt.wantStatus || w.Body.String() != tt.wantBody {
+				t.Fatalf("GET /vendor-data got (%d, %q), want (%d, %q)", w.Code, w.Body, tt.wantStatus, tt.wantBody)
+			}
+		})
 	}
 }
 
