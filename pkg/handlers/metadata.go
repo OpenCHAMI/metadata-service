@@ -12,6 +12,8 @@ import (
 	"strings"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/nikolalohinski/gonja/v2"
+	"github.com/nikolalohinski/gonja/v2/exec"
 	cloudinitv1 "github.com/openchami/metadata-service/apis/cloud-init.openchami.io/v1"
 	"github.com/openchami/metadata-service/pkg/smdclient"
 	"github.com/rs/zerolog/log"
@@ -582,9 +584,25 @@ func GroupUserDataHandler(smd smdclient.SMDClient, store Store) http.HandlerFunc
 			merged[k] = v
 		}
 
+		// Parse and execute the template with merged context
+		tmpl, err := gonja.FromString(groupData.Spec.Template)
+		if err != nil {
+			log.Error().Err(err).Msgf("Failed to parse template for group %s", groupName)
+			http.Error(w, "failed to parse template", http.StatusInternalServerError)
+			return
+		}
+
+		context := exec.NewContext(merged)
+		rendered, err := tmpl.ExecuteToBytes(context)
+		if err != nil {
+			log.Error().Err(err).Msgf("Failed to execute template for group %s", groupName)
+			http.Error(w, "failed to execute template", http.StatusInternalServerError)
+			return
+		}
+
 		w.Header().Set("Content-Type", "text/cloud-config")
 		w.WriteHeader(http.StatusOK)
-		if _, err := w.Write([]byte(groupData.Spec.Template)); err != nil {
+		if _, err := w.Write(rendered); err != nil {
 			log.Error().Err(err).Msg("Failed to write response")
 		}
 	}
