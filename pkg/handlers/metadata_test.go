@@ -975,7 +975,7 @@ func TestMetaDataHandler_WithInstanceMetadata(t *testing.T) {
 }
 
 // TestMetaDataHandler_WithEmptyInstanceMetadata verifies that empty labels/annotations
-// are handled correctly (not nil, but empty maps)
+// are omitted from YAML output due to omitempty behavior
 func TestMetaDataHandler_WithEmptyInstanceMetadata(t *testing.T) {
 	// Setup mock SMD client
 	smd := smdclient.NewMockSMDClient()
@@ -1021,15 +1021,22 @@ func TestMetaDataHandler_WithEmptyInstanceMetadata(t *testing.T) {
 		t.Fatalf("Failed to read response body: %v", err)
 	}
 
+	// Verify the response is valid YAML and parses correctly
 	var metadata handlers.MetaData
 	if err := yaml.Unmarshal(body, &metadata); err != nil {
 		t.Fatalf("Failed to unmarshal metadata: %v", err)
 	}
 
-	// Empty maps should be serialized (may be omitted due to omitempty, but shouldn't cause errors)
-	// The key point is that the handler doesn't panic with empty maps
 	if metadata.InstanceID != "x1000c0s0b0n0" {
 		t.Errorf("Expected instance ID 'x1000c0s0b0n0', got '%s'", metadata.InstanceID)
+	}
+
+	// Assert that empty maps are omitted from YAML output (omitempty behavior)
+	// yaml.v3's isZero recurses into structs, so the instance key should not appear
+	// when both Labels and Annotations are empty maps
+	responseBody := string(body)
+	if strings.Contains(responseBody, "instance:") {
+		t.Error("Expected 'instance:' key to be omitted from YAML when labels and annotations are empty")
 	}
 }
 

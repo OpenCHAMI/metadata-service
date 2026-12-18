@@ -149,6 +149,16 @@ func sampleMetadata() map[string]any {
 				"syslog_forwarder": "syslog.rack1.local",
 			},
 		},
+		"instance": map[string]any{
+			"labels": map[string]string{
+				"app": "my-application",
+				"env": "production",
+			},
+			"annotations": map[string]string{
+				"description": "Production compute node",
+				"owner":       "platform-team",
+			},
+		},
 		"interfaces": []map[string]any{{
 			"name":        "eth0",
 			"mac":         "00:11:22:33:44:55",

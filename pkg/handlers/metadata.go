@@ -298,6 +298,7 @@ func buildTemplateContext(metadata MetaData) map[string]any {
 		"mac":                 v1.VendorData.MAC,
 		"interfaces":          v1.VendorData.Interfaces,
 		"groups":              v1.VendorData.Groups,
+		"instance":            v1.VendorData.Instance,
 	}
 
 	ctx["vendor_data"] = vendorData

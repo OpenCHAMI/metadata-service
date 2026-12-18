@@ -297,6 +297,11 @@ Relevant fields from `InstanceInfo.Spec`
 - `hostname`
 - `cloud_init_base_url`
 - `public_keys`
+
+### InstanceInfo Resource Metadata
+
+Relevant fields from `InstanceInfo.Metadata`
+
 - `metadata.labels` - Instance labels (map[string]string)
 - `metadata.annotations` - Instance annotations (map[string]string)
 
