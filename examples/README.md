@@ -45,7 +45,7 @@ The demo uses the generated client with the current request shape, which means e
 Start the server from the repository root:
 
 ```bash
-go run ./cmd/server serve --host 127.0.0.1 --port 8888 --mock-smd --trusted-proxy-cidrs 127.0.0.1/32
+go run ./cmd/server serve --host 127.0.0.1 --port 8888 --mock-smd --insecure-development --trusted-proxy-cidrs 127.0.0.1/32
 ```
 
 Run the quick verification:
