@@ -47,6 +47,32 @@ func (m *mockStore) GetGroupData(name string) (*group.Group, error) {
 	return nil, fmt.Errorf("no data for group %s", name)
 }
 
+// mockStoreNoDefaults is a mock store that returns (nil, nil) for GetClusterDefaults
+// to simulate the case where no ClusterDefault resource is defined
+type mockStoreNoDefaults struct {
+	instanceInfo map[string]*handlers.InstanceInfo
+	groupData    map[string]*group.Group
+}
+
+func (m *mockStoreNoDefaults) GetClusterDefaults() (*handlers.ClusterDefaults, error) {
+	// Return (nil, nil) to simulate no ClusterDefault resource defined
+	return nil, nil
+}
+
+func (m *mockStoreNoDefaults) GetInstanceInfo(id string) (*handlers.InstanceInfo, error) {
+	if info, ok := m.instanceInfo[id]; ok {
+		return info, nil
+	}
+	return nil, fmt.Errorf("no instance info for %s", id)
+}
+
+func (m *mockStoreNoDefaults) GetGroupData(name string) (*group.Group, error) {
+	if data, ok := m.groupData[name]; ok {
+		return data, nil
+	}
+	return nil, fmt.Errorf("no data for group %s", name)
+}
+
 func TestMetaDataHandler(t *testing.T) {
 	// Setup mock SMD client
 	smd := smdclient.NewMockSMDClient()
@@ -948,6 +974,83 @@ func TestVendorDataHandler_Issue100_MissingGroupData(t *testing.T) {
 	}
 	if !strings.Contains(response, "compute.yaml") {
 		t.Error("Existing group should be in vendor-data include list")
+	}
+}
+
+func TestVendorDataHandler_BaseURL(t *testing.T) {
+	// Setup mock SMD client
+	smd := smdclient.NewMockSMDClient()
+	smd.AddComponent(&smdclient.Component{
+		ID:   "x1000c0s0b0n0",
+		NID:  1000,
+		Role: "compute",
+		IP:   "10.0.0.100",
+	})
+	smd.AddGroupMembership("x1000c0s0b0n0", []string{"compute"})
+
+	const template = "#cloud-config\npackages: []\n"
+	const configError = "vendor-data requires an absolute HTTP(S) base URL\n"
+	tests := []struct {
+		name        string
+		clusterURL  string
+		instanceURL string
+		template    string
+		wantStatus  int
+		wantBody    string
+	}{
+		{
+			name: "missing defaults with template", template: template,
+			wantStatus: http.StatusInternalServerError, wantBody: configError,
+		},
+		{
+			name:       "missing defaults without template",
+			wantStatus: http.StatusOK, wantBody: "#include\n",
+		},
+		{
+			name: "instance URL without defaults", instanceURL: "https://node.example/metadata/", template: template,
+			wantStatus: http.StatusOK, wantBody: "#include\nhttps://node.example/metadata/compute.yaml\n",
+		},
+		{
+			name: "cluster URL with proxy prefix", clusterURL: "http://cluster.example/metadata/", template: template,
+			wantStatus: http.StatusOK, wantBody: "#include\nhttp://cluster.example/metadata/compute.yaml\n",
+		},
+		{
+			name: "instance URL overrides defaults", clusterURL: "https://cluster.example", instanceURL: "https://node.example", template: template,
+			wantStatus: http.StatusOK, wantBody: "#include\nhttps://node.example/compute.yaml\n",
+		},
+		{
+			name: "relative cluster URL", clusterURL: "/metadata", template: template,
+			wantStatus: http.StatusInternalServerError, wantBody: configError,
+		},
+		{
+			name: "file URL override", clusterURL: "https://cluster.example", instanceURL: "file:///metadata", template: template,
+			wantStatus: http.StatusInternalServerError, wantBody: configError,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			data := &mockStore{
+				instanceInfo: map[string]*handlers.InstanceInfo{},
+				groupData: map[string]*group.Group{
+					"compute": {Spec: group.GroupSpec{Template: tt.template}},
+				},
+			}
+			if tt.instanceURL != "" {
+				data.instanceInfo["x1000c0s0b0n0"] = &handlers.InstanceInfo{CloudInitBaseURL: tt.instanceURL}
+			}
+			var store handlers.Store = &mockStoreNoDefaults{instanceInfo: data.instanceInfo, groupData: data.groupData}
+			if tt.clusterURL != "" {
+				data.clusterDefaults = &handlers.ClusterDefaults{BaseURL: tt.clusterURL}
+				store = data
+			}
+			req := httptest.NewRequest(http.MethodGet, "/vendor-data", nil)
+			req.RemoteAddr = "10.0.0.100:12345"
+			w := httptest.NewRecorder()
+			handlers.VendorDataHandler(smd, store)(w, req)
+			if w.Code != tt.wantStatus || w.Body.String() != tt.wantBody {
+				t.Fatalf("GET /vendor-data got (%d, %q), want (%d, %q)", w.Code, w.Body, tt.wantStatus, tt.wantBody)
+			}
+		})
 	}
 }
 
