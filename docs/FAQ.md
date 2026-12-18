@@ -517,7 +517,7 @@ For larger deployments, consider:
 **Current:**
 - Check logs for request duration: `level=debug msg="request completed" duration="15ms"`
 - Monitor health endpoint: `curl http://localhost:8080/health`
-- Scrape Prometheus metrics from `http://localhost:8080/metrics` (always served)
+- Scrape Prometheus metrics from `http://localhost:8080/metrics` by default. Set `enable_metrics: false` to disable the endpoint.
 - Optionally add a dedicated metrics listener with `enable_metrics: true` or `--enable-metrics` (port `metrics_port`, default `9090`)
 
 **Future:**

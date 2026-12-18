@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/spf13/pflag"
 	"github.com/spf13/viper"
 )
 
@@ -104,6 +105,50 @@ func TestInitConfigLoadsConfigFromUserConfigDir(t *testing.T) {
 	}
 	if used := viper.ConfigFileUsed(); used != cfgPath {
 		t.Fatalf("expected user config file %q, got %q", cfgPath, used)
+	}
+}
+
+func TestMetricsConfigurationAndMainRoute(t *testing.T) {
+	previousFile, previousConfig := cfgFile, config
+	t.Cleanup(func() { cfgFile, config = previousFile, previousConfig })
+	for _, tt := range []struct {
+		name, yaml, env, flag string
+		wantStatus            int
+		wantDedicated         bool
+	}{
+		{name: "unset", yaml: "{}\n", wantStatus: http.StatusOK},
+		{name: "file disables both", yaml: "enable_metrics: false\n", wantStatus: http.StatusNotFound},
+		{name: "environment overrides file", yaml: "enable_metrics: true\n", env: "false", wantStatus: http.StatusNotFound},
+		{name: "flag overrides environment", yaml: "enable_metrics: false\n", env: "false", flag: "true", wantStatus: http.StatusOK, wantDedicated: true},
+		{name: "explicit false flag", yaml: "enable_metrics: true\n", env: "true", flag: "false", wantStatus: http.StatusNotFound},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			viper.Reset()
+			t.Cleanup(viper.Reset)
+			t.Setenv("METADATA_SERVICE_ENABLE_METRICS", tt.env)
+			cfgFile = filepath.Join(t.TempDir(), "server.yaml")
+			if err := os.WriteFile(cfgFile, []byte(tt.yaml), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			flags := pflag.NewFlagSet("metrics-test", pflag.ContinueOnError)
+			flags.Bool("enable-metrics", false, "")
+			if tt.flag != "" {
+				if err := flags.Set("enable-metrics", tt.flag); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := bindFlagsWithUnderscoreKeys(viper.GetViper(), flags); err != nil {
+				t.Fatal(err)
+			}
+			initConfig()
+			r := newFeatureRouterWithConfig(t, config, func(context.Context, chi.Router) error { return nil })
+			if got := serveForTest(r, http.MethodGet, "/metrics", "").Code; got != tt.wantStatus {
+				t.Errorf("GET /metrics returned %d, want %d", got, tt.wantStatus)
+			}
+			if config.EnableMetrics != tt.wantDedicated {
+				t.Errorf("dedicated listener enabled = %t, want %t", config.EnableMetrics, tt.wantDedicated)
+			}
+		})
 	}
 }
 
