@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/openchami/fabrica/pkg/fabrica"
 	cloudinitv1 "github.com/openchami/metadata-service/apis/cloud-init.openchami.io/v1"
 	"github.com/openchami/metadata-service/pkg/smdclient"
 	"github.com/rs/zerolog/log"
@@ -40,11 +41,12 @@ type ClusterDefaults struct {
 
 // InstanceInfo holds instance-specific configuration
 type InstanceInfo struct {
-	InstanceID       string   `json:"instance_id"`
-	LocalHostname    string   `json:"local_hostname"`
-	Hostname         string   `json:"hostname"`
-	CloudInitBaseURL string   `json:"cloud_init_base_url"`
-	PublicKeys       []string `json:"public_keys"`
+	InstanceID       string           `json:"instance_id"`
+	LocalHostname    string           `json:"local_hostname"`
+	Hostname         string           `json:"hostname"`
+	CloudInitBaseURL string           `json:"cloud_init_base_url"`
+	PublicKeys       []string         `json:"public_keys"`
+	Metadata         fabrica.Metadata `json:"metadata"`
 }
 
 // MetaData represents the metadata structure returned to cloud-init clients
@@ -83,6 +85,13 @@ type VendorData struct {
 	MAC              string                    `json:"mac,omitempty" yaml:"mac,omitempty"`
 	Interfaces       []map[string]any          `json:"interfaces,omitempty" yaml:"interfaces,omitempty"`
 	Groups           map[string]map[string]any `json:"groups,omitempty" yaml:"groups,omitempty"`
+	Instance         InstanceMetadata          `json:"instance,omitempty" yaml:"instance,omitempty"`
+}
+
+// InstanceMetadata contains instance-specific metadata
+type InstanceMetadata struct {
+	Labels      map[string]string `json:"labels,omitempty" yaml:"labels,omitempty"`
+	Annotations map[string]string `json:"annotations,omitempty" yaml:"annotations,omitempty"`
 }
 
 // getActualRequestIP extracts the real client IP from the request,
@@ -228,6 +237,10 @@ func generateMetaData(smd smdclient.SMDClient, component *smdclient.Component, g
 		instanceData.V1.VendorData.CloudInitBaseURL = clusterDefaults.BaseURL
 	}
 
+	// Set Instance metadata
+	instanceData.V1.VendorData.Instance.Labels = instanceInfo.Metadata.Labels
+	instanceData.V1.VendorData.Instance.Annotations = instanceInfo.Metadata.Annotations
+
 	// Add group data to vendor data (all memberships)
 	if len(groups) > 0 {
 		instanceData.V1.VendorData.Groups = make(map[string]map[string]any)
@@ -286,6 +299,7 @@ func buildTemplateContext(metadata MetaData) map[string]any {
 		"mac":                 v1.VendorData.MAC,
 		"interfaces":          v1.VendorData.Interfaces,
 		"groups":              v1.VendorData.Groups,
+		"instance":            v1.VendorData.Instance,
 	}
 
 	ctx["vendor_data"] = vendorData
