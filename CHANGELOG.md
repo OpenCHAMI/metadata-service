@@ -24,8 +24,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   build time and serves it on the main port to anyone, with no authentication.
   `wireguard_only` does not cover it: `/metrics` sits with the public routes
   (`/health`, `/service/status`, `/.well-known/api-catalog`, `/openapi.json`,
-  `/docs`), which skip the WireGuard check. Sites that need `/metrics` private
-  must block it at the network, firewall, or reverse proxy.
+  `/docs`), which skip the WireGuard check. To require authenticated scraping,
+  configure authentication for `/metrics` at the reverse proxy and give
+  Prometheus a dedicated scraper credential. Restrict direct access to the
+  backend listeners so scrapes cannot bypass that policy.
 - **Metric names changed** from `main_http_*` to `metadata_service_http_*`.
   Update dashboards and alerts, or they will stop matching.
 - Clients that create resources without a `spec` must send one; a missing or
