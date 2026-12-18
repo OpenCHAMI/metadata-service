@@ -19,9 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   TypeID UIDs (for example `group_01m738…`) as soon as the upgraded service
   creates them, and no setting disables this. Fabrica does not consider binaries
   without dual-format UID parsing safe rollback targets once TypeIDs are stored.
-- **`/metrics` is now always on and public.** It used to be off unless
-  `enable_metrics: true` was set. Fabrica's feature loader now enables it at
-  build time and serves it on the main port to anyone, with no authentication.
+- **`/metrics` is public by default.** When metrics are built in, the main
+  port serves them without authentication. Set `enable_metrics: false` to
+  disable the endpoint on both listeners.
   `wireguard_only` does not cover it: `/metrics` sits with the public routes
   (`/health`, `/service/status`, `/.well-known/api-catalog`, `/openapi.json`,
   `/docs`), which skip the WireGuard check. To require authenticated scraping,
@@ -59,9 +59,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`metadata-service`), and condition prefix are unchanged; set
   `event_type_prefix` to override the prefix
 - Prometheus metrics are selected at build time by `.fabrica.yaml`, use the
-  `metadata_service` namespace, and are always served at `/metrics` on the main
-  port. `enable_metrics` and `metrics_port` now control only the dedicated
-  metrics listener
+  `metadata_service` namespace, and are served at `/metrics` on the main
+  port by default. `enable_metrics: true` also starts the dedicated listener
+  on `metrics_port`.
 - Resource creation via the generated API now issues TypeID/UUIDv7 UIDs.
   Existing legacy UIDs are never rewritten and remain fully usable
 - Generated create handlers require the `spec` envelope; conditional

@@ -78,12 +78,11 @@ host: "0.0.0.0"
 # Env var: METADATA_SERVICE_DEBUG
 debug: false
 
-# Start a dedicated Prometheus metrics listener on metrics_port.
-# `/metrics` is always served on the main service port; this only adds the
-# separate listener.
+# Metrics are served on the main port by default. Set true to also start the
+# dedicated listener, or false to disable the endpoint on both listeners.
 # Flag:    --enable-metrics
 # Env var: METADATA_SERVICE_ENABLE_METRICS
-enable_metrics: false
+# enable_metrics: true
 
 # Port for the dedicated metrics listener (used when enable_metrics is true).
 # Flag:    --metrics-port

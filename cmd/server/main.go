@@ -60,10 +60,12 @@ type Config struct {
 	// Feature Flags
 	Debug bool `mapstructure:"debug"`
 
-	// EnableMetrics starts the dedicated metrics listener on MetricsPort. The
-	// /metrics route on the main listener is selected by .fabrica.yaml at build time.
+	// EnableMetrics starts the dedicated metrics listener on MetricsPort.
 	EnableMetrics bool `mapstructure:"enable_metrics"`
 	MetricsPort   int  `mapstructure:"metrics_port"`
+
+	// An explicit false also opts out of generated metrics on the main listener.
+	disableMainMetrics bool
 }
 
 // defaultDataDir keeps the service's absolute data path; the generated feature
@@ -169,7 +171,7 @@ func init() {
 	serveCmd.Flags().Int("smd-sync-interval", 60, "SMD cache sync interval in seconds")
 
 	// Dedicated metrics listener flags
-	serveCmd.Flags().Bool("enable-metrics", false, "Start the dedicated metrics listener on --metrics-port")
+	serveCmd.Flags().Bool("enable-metrics", false, "Start the dedicated metrics listener when true, or disable metrics when explicitly false")
 	serveCmd.Flags().Int("metrics-port", 9090, "Port for the dedicated metrics listener")
 
 	// Bind flags to viper
@@ -212,6 +214,7 @@ func initConfig() {
 	if err := viper.Unmarshal(config); err != nil {
 		log.Fatalf("Unable to decode into config struct: %v", err)
 	}
+	config.disableMainMetrics = viper.IsSet("enable_metrics") && !config.EnableMetrics
 
 	// Set debug logging
 	if config.Debug {
@@ -321,7 +324,9 @@ func newRouter(appCtx context.Context, config *Config, features *generatedFeatur
 		RegisterGeneratedPublicRoutes(public)
 		public.Get("/openapi.json", ServeOpenAPISpec)
 		public.Get("/docs", ServeSwaggerUI)
-		features.RegisterPublicRoutes(public)
+		if !config.disableMainMetrics {
+			features.RegisterPublicRoutes(public)
+		}
 	})
 
 	var integrationErr error
