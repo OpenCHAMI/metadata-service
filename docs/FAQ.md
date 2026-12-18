@@ -51,12 +51,12 @@ Yes, nodes must have cloud-init installed and configured to use the NoCloud data
 
 1. **Start with mock SMD:**
    ```bash
-   go run ./cmd/server/main.go serve --port 8888 --mock-smd
+   go run ./cmd/server serve --host 127.0.0.1 --port 8888 --mock-smd --trusted-proxy-cidrs 127.0.0.1/32
    ```
 
 2. **Test the endpoints:**
    ```bash
-   curl -H "X-Forwarded-For: 10.252.0.26" http://localhost:8888/meta-data
+   curl -H "X-Forwarded-For: 10.252.0.26" http://127.0.0.1:8888/meta-data
    ```
 
 3. **Create resources:**
@@ -163,7 +163,7 @@ See [Storage](./DEPLOYMENT.md#backup-and-recovery) for backup strategies.
 
 ### How does node identity resolution work?
 
-1. Extract client IP from request (honors `X-Forwarded-For` header)
+1. Resolve the client IP from its connection address or a configured proxy's `X-Forwarded-For` chain
 2. If IP is in WireGuard range, look up peer → component mapping
 3. Otherwise, query SMD for component by IP
 4. Fetch component details, Ethernet interfaces, and group memberships
@@ -179,10 +179,10 @@ The service prefers HMN (Hardware Management Network) interfaces when available.
 
 ```bash
 # Start server with mock SMD
-./bin/metadata-service-server serve --port 8888 --mock-smd
+go run ./cmd/server serve --host 127.0.0.1 --port 8888 --mock-smd --trusted-proxy-cidrs 127.0.0.1/32
 
 # Simulate node request
-curl -H "X-Forwarded-For: 10.252.0.26" http://localhost:8888/meta-data
+curl -H "X-Forwarded-For: 10.252.0.26" http://127.0.0.1:8888/meta-data
 
 # Mock nodes available:
 # x1000c0s0b0n0 - 10.252.0.26 (groups: compute, green)
@@ -263,7 +263,7 @@ See [Cloud-Init Template Context](../CLOUDINIT.md#template-context) for complete
 
 4. **Fetch rendered output:**
    ```bash
-   curl -H "X-Forwarded-For: 10.252.0.26" http://localhost:8888/compute.yaml
+   curl -H "X-Forwarded-For: 10.252.0.26" http://127.0.0.1:8888/compute.yaml
    ```
 
 See [Troubleshooting - Template Errors](./TROUBLESHOOTING.md#template-rendering-errors) for common issues.
@@ -517,8 +517,8 @@ For larger deployments, consider:
 **Current:**
 - Check logs for request duration: `level=debug msg="request completed" duration="15ms"`
 - Monitor health endpoint: `curl http://localhost:8080/health`
-- Enable Prometheus metrics with `enable_metrics: true` or `--enable-metrics`
-- Scrape metrics from `http://localhost:8080/metrics` or the configured metrics port (default `9090`)
+- Scrape Prometheus metrics from `http://localhost:8080/metrics` (always served)
+- Optionally add a dedicated metrics listener with `enable_metrics: true` or `--enable-metrics` (port `metrics_port`, default `9090`)
 
 **Future:**
 - Distributed tracing with OpenTelemetry (planned)
@@ -571,7 +571,7 @@ runcmd:
 ### What are the network security recommendations?
 
 1. **Restrict cloud-init endpoints to HMN:** Use firewall rules
-2. **Use WireGuard-only mode:** `--wireguard-only` restricts access to VPN clients
+2. **Use WireGuard-only mode:** `--wireguard-only` restricts API and cloud-init access to VPN clients. It does not cover the public routes (`/health`, `/service/status`, `/.well-known/api-catalog`, `/openapi.json`, `/docs`, `/metrics`); block those at the firewall or proxy if they must stay private
 3. **Deploy behind gateway:** Use API gateway for authentication/authorization
 4. **Enable TLS:** Terminate TLS at ingress/load balancer
 5. **Rotate tokens:** Use TokenSmith for automatic rotation

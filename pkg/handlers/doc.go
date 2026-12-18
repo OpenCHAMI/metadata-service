@@ -12,7 +12,7 @@ Endpoints:
   - /{group}.yaml: rendered group template (membership-gated)
 
 Request flow:
-1. Resolve requester IP (X-Forwarded-For first, then remote address)
+1. Resolve requester IP from a trusted proxy or the direct connection
 2. Resolve component identity via SMD
 3. Load cluster defaults + instance overrides
 4. Merge runtime metadata context

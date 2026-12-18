@@ -19,12 +19,13 @@ import (
 )
 
 func TestVendorDataHandlerCacheFirstWithBackendChange(t *testing.T) {
+	const loopback = "127.0.0.1"
 	backend := smdclient.NewMockSMDClient()
-	backend.AddComponent(&smdclient.Component{ID: "x1000c0s0b0n0", NID: 1000, Role: "compute", IP: "10.0.0.100"})
+	backend.AddComponent(&smdclient.Component{ID: "x1000c0s0b0n0", NID: 1000, Role: "compute", IP: loopback})
 	backend.AddGroupMembership("x1000c0s0b0n0", []string{"compute"})
 
 	service := smdclient.NewSMDIntegrationService(backend, smdclient.IntegrationOptions{SyncEnabled: false, SyncInterval: time.Hour})
-	if _, err := service.IDfromIP("10.0.0.100"); err != nil {
+	if _, err := service.IDfromIP(loopback); err != nil {
 		t.Fatalf("failed to warm ID cache: %v", err)
 	}
 	if groups, err := service.GroupMembership("x1000c0s0b0n0"); err != nil || len(groups) != 1 || groups[0] != "compute" {
@@ -57,7 +58,6 @@ func TestVendorDataHandlerCacheFirstWithBackendChange(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new request failed: %v", err)
 	}
-	req.Header.Set("X-Forwarded-For", "10.0.0.100")
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -108,7 +108,7 @@ func TestMetaDataHandlerLiveFallbackWhenCacheEmpty(t *testing.T) {
 	r.Get("/meta-data", handlers.MetaDataHandler(service, store))
 
 	req := httptest.NewRequest(http.MethodGet, "/meta-data", nil)
-	req.Header.Set("X-Forwarded-For", "10.0.0.100")
+	req.RemoteAddr = "10.0.0.100:12345"
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 

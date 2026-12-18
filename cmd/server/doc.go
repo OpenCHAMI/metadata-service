@@ -93,7 +93,7 @@ Global middleware applied in main:
   - Request logging (chi middleware.Logger)
   - Panic recovery (chi middleware.Recoverer)
   - Request ID (chi middleware.RequestID)
-  - RealIP processing (chi middleware.RealIP)
+  - Client IP resolution through explicitly configured reverse proxies
 
 Conditional middleware:
   - /debug profiler mount when --debug is enabled
@@ -128,8 +128,8 @@ OpenAPI and UI endpoints:
 
 # Example Usage
 
-	go run ./cmd/server/main.go serve
-	curl -H "X-Forwarded-For: 10.252.0.26" http://localhost:8080/meta-data
+	go run ./cmd/server serve
+	curl http://localhost:8080/health
 
 # Error Handling and Logging
 

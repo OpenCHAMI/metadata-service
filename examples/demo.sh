@@ -8,7 +8,7 @@
 set -euo pipefail
 
 # Configuration
-SERVER_URL="${SERVER_URL:-http://localhost:8888}"
+SERVER_URL="${SERVER_URL:-http://127.0.0.1:8888}"
 CLIENT="../cmd/client/main.go"
 NODE0_IP="10.252.0.26"
 NODE1_IP="10.252.0.27"

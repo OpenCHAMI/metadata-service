@@ -14,6 +14,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	group "github.com/openchami/metadata-service/apis/cloud-init.openchami.io/v1"
+	"github.com/openchami/metadata-service/internal/requestip"
 	"github.com/openchami/metadata-service/pkg/handlers"
 	"github.com/openchami/metadata-service/pkg/smdclient"
 	"gopkg.in/yaml.v3"
@@ -329,7 +330,11 @@ func TestMetaDataHandler_XForwardedFor(t *testing.T) {
 	}
 
 	// Create handler
-	handler := handlers.MetaDataHandler(smd, store)
+	trustProxies, err := requestip.TrustProxies([]string{"192.168.1.1/32"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := trustProxies(handlers.MetaDataHandler(smd, store))
 
 	// Create test request with X-Forwarded-For header
 	req := httptest.NewRequest("GET", "/meta-data", nil)
@@ -338,7 +343,7 @@ func TestMetaDataHandler_XForwardedFor(t *testing.T) {
 	w := httptest.NewRecorder()
 
 	// Call handler
-	handler(w, req)
+	handler.ServeHTTP(w, req)
 
 	// Check response
 	resp := w.Result()
