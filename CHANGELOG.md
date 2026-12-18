@@ -44,7 +44,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Upgraded Fabrica from v0.4.10 to v0.4.16 and Go to 1.27.5
+- Upgraded Fabrica from v0.4.10 to v0.4.17 and Go to 1.27.5
 - Generated clients can supply an `If-Match` value for conditional writes.
   Fabrica normalizes resource timestamps to microseconds. Clients should
   refresh cached ETags after an upgrade before resuming conditional writes.
