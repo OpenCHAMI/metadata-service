@@ -40,6 +40,8 @@ func loadInboundSecurityConfig(v *viper.Viper, allowInsecure bool) (inboundSecur
 		"wireguard_server": true, "smd_url": true, "smd_jwt": true, "smd_token": true,
 		"jwks_url": true, "jwt_issuer": true, "jwt_audience": true, "insecure_development": true,
 		"enable_auth": true, "config": true, "mock_smd": true,
+		// The generated event runtime reads these directly from Viper.
+		"event_type_prefix": true, "lifecycle_events_enabled": true, "condition_events_enabled": true,
 	}
 	addConfigKeys(known, reflect.TypeFor[Config]())
 	for _, key := range v.AllKeys() {
