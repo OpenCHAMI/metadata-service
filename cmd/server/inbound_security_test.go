@@ -167,6 +167,7 @@ func TestSecurityConfigurationFailsClosed(t *testing.T) {
 	}{
 		{name: "empty", want: "are required"},
 		{name: "valid", yaml: valid + "data_dir: /test\ntrusted_proxy_cidrs: []\n"},
+		{name: "generated event settings", yaml: valid + "event_type_prefix: org.example\nlifecycle_events_enabled: false\ncondition_events_enabled: false\n"},
 		{name: "legacy true", yaml: valid + "enable_auth: true\n"},
 		{name: "legacy false", yaml: valid + "enable_auth: false\n", want: "legacy enable_auth"},
 		{name: "unknown", yaml: valid + "jwt_audienc: misplaced\n", want: "unknown configuration key"},
@@ -189,6 +190,21 @@ func TestSecurityConfigurationFailsClosed(t *testing.T) {
 			}
 		})
 	}
+	t.Run("generated event environment settings", func(t *testing.T) {
+		t.Setenv("METADATA_SERVICE_EVENT_TYPE_PREFIX", "org.example")
+		t.Setenv("METADATA_SERVICE_LIFECYCLE_EVENTS_ENABLED", "false")
+		t.Setenv("METADATA_SERVICE_CONDITION_EVENTS_ENABLED", "false")
+		v := viper.New()
+		v.SetEnvPrefix("METADATA_SERVICE")
+		v.AutomaticEnv()
+		v.SetConfigType("yaml")
+		if err := v.ReadConfig(strings.NewReader(valid)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := loadInboundSecurityConfig(v, false); err != nil {
+			t.Fatalf("generated event environment settings rejected: %v", err)
+		}
+	})
 	t.Setenv("METADATA_SERVICE_JWT_AUDIENC", "misspelled")
 	if _, err := loadInboundSecurityConfig(viper.New(), false); err == nil || !strings.Contains(err.Error(), "unknown environment key") {
 		t.Errorf("misspelled environment variable returned %v", err)
