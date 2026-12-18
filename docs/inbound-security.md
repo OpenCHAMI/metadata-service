@@ -30,6 +30,9 @@ and unreachable initial JWKS prevent startup. Use the explicit
 Bind those fixtures to loopback. The server logs when this flag disables
 operator authorization.
 
+The server ignores Kubernetes and legacy container service-link variables.
+A numeric `METADATA_SERVICE_PORT` still overrides the configured listen port.
+
 ## Route policy
 
 | Routes | Required scope |
@@ -39,13 +42,15 @@ operator authorization.
 | GET instance information collection or item | `instanceinfo:read` |
 | GET WireGuard peers collection or item | `wireguardpeers:read` |
 | POST collection, PUT/PATCH/DELETE item, PUT/PATCH item status | Corresponding `:write` scope |
-| Enabled debug/profiler routes | `metadata:read` for GET/HEAD, `metadata:write` otherwise |
+| Enabled debug/profiler routes | `debug:profile` |
 
 The verifier accepts RS, PS, or ES signatures with SHA-2 and requires matching
 issuer and audience, a subject, expiration, and issued-at. Scope values are
 exact, in a whitespace-separated string or an array of strings. Missing or
 invalid credentials return HTTP 401 with a Bearer challenge. Valid
 credentials with insufficient scope return HTTP 403.
+Denial logs identify the registered route pattern and request ID. Raw URLs and
+credentials are excluded from the denial event.
 
 Health, service status, OpenAPI, API catalog, docs, and both metrics listeners
 retain their existing public policies. Cloud-init bootstrap requires the

@@ -240,7 +240,7 @@ func TestInboundTokenValidationAndAuditRedaction(t *testing.T) {
 			req := httptest.NewRequest("GET", "/groups/?template=secret", nil)
 			req.Header.Set("Authorization", "Bearer "+raw)
 			w := httptest.NewRecorder()
-			if s.authorize(w, req, "metadata:read") {
+			if s.authorize(w, req, "metadata:read", "/groups") {
 				w.WriteHeader(200)
 			}
 			if w.Code != tc.want {
@@ -269,13 +269,70 @@ func TestInboundTokenValidationAndAuditRedaction(t *testing.T) {
 			req := httptest.NewRequest("GET", "/groups/", nil)
 			req.Header.Set("Authorization", "Bearer "+raw)
 			w := httptest.NewRecorder()
-			if s.authorize(w, req, "metadata:read") {
+			if s.authorize(w, req, "metadata:read", "/groups") {
 				t.Fatal("invalid signature accepted")
 			}
 			if w.Code != 401 {
 				t.Fatal(w.Code)
 			}
 		})
+	}
+}
+
+func TestProfilerRequiresDedicatedScope(t *testing.T) {
+	s, sign := testInboundSecurity(t)
+	router := setupSecureRouter(t, s)
+	for _, tt := range []struct {
+		scope string
+		want  int
+	}{
+		{"metadata:read metadata:write", http.StatusForbidden},
+		{"debug:profile", http.StatusOK},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/debug/pprof/cmdline", nil)
+		req.Header.Set("Authorization", "Bearer "+sign(jwt.MapClaims{"scope": tt.scope}))
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		if w.Code != tt.want {
+			t.Errorf("GET profiler with %q returned %d, want %d", tt.scope, w.Code, tt.want)
+		}
+	}
+}
+
+func TestDeniedRequestAuditIdentifiesMatchedRoute(t *testing.T) {
+	s, sign := testInboundSecurity(t)
+	router := setupSecureRouter(t, s)
+	var output bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&output, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	token := sign(nil)
+	req := httptest.NewRequest(http.MethodGet, "/groups/private-group?private-query=value", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("X-Request-ID", "audit-request")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("GET group returned %d, want 403", w.Code)
+	}
+	var event map[string]any
+	if err := json.Unmarshal(output.Bytes(), &event); err != nil {
+		t.Fatal(err)
+	}
+	if event["route"] != "/groups/{uid}" || event["request_id"] != "audit-request" {
+		t.Fatalf("missing route pattern or request ID: %s", output.String())
+	}
+	for _, private := range []string{token, "private-group", "private-query"} {
+		if strings.Contains(output.String(), private) {
+			t.Fatal("audit recorded raw request data")
+		}
+	}
+}
+
+func TestRouterRequiresInboundSecurity(t *testing.T) {
+	if _, err := newRouter(t.Context(), DefaultConfig(), nil, nil); err == nil {
+		t.Fatal("router accepted nil inbound security")
 	}
 }
 

@@ -13,12 +13,14 @@ import (
 	"net/url"
 	"os"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/MicahParks/keyfunc/v3"
 	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/spf13/viper"
 )
@@ -28,6 +30,22 @@ type inboundSecurityConfig struct {
 	Issuer              string
 	Audience            string
 	InsecureDevelopment bool
+}
+
+// Kubernetes and legacy container links use the application prefix for service discovery.
+var serviceLinkEnvKey = regexp.MustCompile(`^METADATA_SERVICE_(SERVICE_HOST|SERVICE_PORT(_[A-Z0-9_]+)?|PORT_[0-9]+_(TCP|UDP|SCTP)(_(ADDR|PORT|PROTO))?)$`)
+
+// discardServiceLinkPort leaves numeric operator overrides and invalid values
+// to normal config decoding. A service-link URI is discovery data.
+func discardServiceLinkPort() error {
+	const name = "METADATA_SERVICE_PORT"
+	scheme, endpoint, _ := strings.Cut(os.Getenv(name), "://")
+	if scheme == "tcp" || scheme == "udp" || scheme == "sctp" {
+		if addr, err := netip.ParseAddrPort(endpoint); err == nil && addr.Port() != 0 {
+			return os.Unsetenv(name)
+		}
+	}
+	return nil
 }
 
 func loadInboundSecurityConfig(v *viper.Viper, allowInsecure bool) (inboundSecurityConfig, error) {
@@ -51,6 +69,9 @@ func loadInboundSecurityConfig(v *viper.Viper, allowInsecure bool) (inboundSecur
 	}
 	for _, entry := range os.Environ() {
 		name, _, _ := strings.Cut(entry, "=")
+		if serviceLinkEnvKey.MatchString(name) {
+			continue
+		}
 		if strings.HasPrefix(name, "METADATA_SERVICE_") && !known[strings.ToLower(strings.TrimPrefix(name, "METADATA_SERVICE_"))] {
 			return c, fmt.Errorf("unknown environment key %q", name)
 		}
@@ -104,7 +125,7 @@ func newInboundSecurity(ctx context.Context, c inboundSecurityConfig) (*inboundS
 		slog.Warn("INSECURE DEVELOPMENT: administrative API authorization disabled")
 		return s, nil
 	}
-	failFirst := false
+	noErrorReturnFirstHTTPReq := false
 	kf, err := keyfunc.NewDefaultOverrideCtx(ctx, []string{c.JWKSURL}, keyfunc.Override{
 		Client: &http.Client{
 			Timeout: 5 * time.Second,
@@ -112,7 +133,7 @@ func newInboundSecurity(ctx context.Context, c inboundSecurityConfig) (*inboundS
 				return errors.New("JWKS redirects are disabled")
 			},
 		},
-		NoErrorReturnFirstHTTPReq: &failFirst, RefreshInterval: 5 * time.Minute,
+		NoErrorReturnFirstHTTPReq: &noErrorReturnFirstHTTPReq, RefreshInterval: 5 * time.Minute,
 		RateLimitWaitMax: 100 * time.Millisecond,
 	})
 	if err != nil {
@@ -139,10 +160,7 @@ func routeScope(method, path string) (scope string, classified bool) {
 		return "", true
 	}
 	if path == "/debug" || strings.HasPrefix(path, "/debug/") {
-		if read || method == "*" {
-			return "metadata:read", true
-		}
-		return "metadata:write", true
+		return "debug:profile", true
 	}
 	switch path {
 	case "/wg-init", "/phone-home/{id}":
@@ -201,10 +219,10 @@ func (s *inboundSecurity) middleware(routes chi.Routes) func(http.Handler) http.
 			if pattern != "" {
 				scope, ok := routeScope(r.Method, pattern)
 				if !ok {
-					http.NotFound(w, r)
+					denySecurity(w, r, pattern, http.StatusNotFound, "unclassified_route")
 					return
 				}
-				if scope != "" && !s.authorize(w, r, scope) {
+				if scope != "" && !s.authorize(w, r, scope, pattern) {
 					return
 				}
 			}
@@ -213,22 +231,24 @@ func (s *inboundSecurity) middleware(routes chi.Routes) func(http.Handler) http.
 	}
 }
 
-func denySecurity(w http.ResponseWriter, r *http.Request, status int, reason string) {
+func denySecurity(w http.ResponseWriter, r *http.Request, pattern string, status int, reason string) {
 	// Never log the URL, Authorization, token, claims, template, or verifier error.
-	slog.WarnContext(r.Context(), "request denied", "event", "authorization_denied", "status", status, "reason", reason, "method", r.Method)
+	slog.WarnContext(r.Context(), "request denied", "event", "authorization_denied",
+		"status", status, "reason", reason, "method", r.Method,
+		"route", pattern, "request_id", middleware.GetReqID(r.Context()))
 	if status == http.StatusUnauthorized {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="metadata-service"`)
 	}
 	http.Error(w, http.StatusText(status), status)
 }
 
-func (s *inboundSecurity) authorize(w http.ResponseWriter, r *http.Request, scope string) bool {
+func (s *inboundSecurity) authorize(w http.ResponseWriter, r *http.Request, scope, pattern string) bool {
 	if s.config.InsecureDevelopment {
 		return true
 	}
 	fields := strings.Fields(r.Header.Get("Authorization"))
 	if len(r.Header.Values("Authorization")) != 1 || len(fields) != 2 || !strings.EqualFold(fields[0], "Bearer") {
-		denySecurity(w, r, http.StatusUnauthorized, "missing_or_invalid_credentials")
+		denySecurity(w, r, pattern, http.StatusUnauthorized, "missing_or_invalid_credentials")
 		return false
 	}
 	claims := jwt.MapClaims{}
@@ -238,13 +258,13 @@ func (s *inboundSecurity) authorize(w http.ResponseWriter, r *http.Request, scop
 		jwt.WithExpirationRequired(), jwt.WithIssuedAt(),
 	)
 	if err != nil || token == nil || !token.Valid {
-		denySecurity(w, r, http.StatusUnauthorized, "invalid_credentials")
+		denySecurity(w, r, pattern, http.StatusUnauthorized, "invalid_credentials")
 		return false
 	}
 	sub, _ := claims["sub"].(string)
 	iat, iatErr := claims.GetIssuedAt()
 	if strings.TrimSpace(sub) == "" || iatErr != nil || iat == nil {
-		denySecurity(w, r, http.StatusUnauthorized, "invalid_credentials")
+		denySecurity(w, r, pattern, http.StatusUnauthorized, "invalid_credentials")
 		return false
 	}
 	var scopes []string
@@ -255,18 +275,18 @@ func (s *inboundSecurity) authorize(w http.ResponseWriter, r *http.Request, scop
 		for _, item := range value {
 			str, ok := item.(string)
 			if !ok {
-				denySecurity(w, r, http.StatusUnauthorized, "invalid_credentials")
+				denySecurity(w, r, pattern, http.StatusUnauthorized, "invalid_credentials")
 				return false
 			}
 			scopes = append(scopes, str)
 		}
 	case nil:
 	default:
-		denySecurity(w, r, http.StatusUnauthorized, "invalid_credentials")
+		denySecurity(w, r, pattern, http.StatusUnauthorized, "invalid_credentials")
 		return false
 	}
 	if !slices.Contains(scopes, scope) {
-		denySecurity(w, r, http.StatusForbidden, "insufficient_scope")
+		denySecurity(w, r, pattern, http.StatusForbidden, "insufficient_scope")
 		return false
 	}
 	return true

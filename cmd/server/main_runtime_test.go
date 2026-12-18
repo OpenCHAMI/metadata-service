@@ -62,6 +62,43 @@ func TestInitConfigLoadsConfigFileAndEnvOverrides(t *testing.T) {
 	}
 }
 
+func TestInitConfigWithKubernetesServiceLinks(t *testing.T) {
+	previousFile, previousConfig, previousErr := cfgFile, config, configReadErr
+	t.Cleanup(func() { cfgFile, config, configReadErr = previousFile, previousConfig, previousErr })
+	cfgFile = filepath.Join(t.TempDir(), "server.yaml")
+	if err := os.WriteFile(cfgFile, []byte("port: 9191\njwks_url: https://issuer.test/jwks\njwt_issuer: https://issuer.test\njwt_audience: metadata-service\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("METADATA_SERVICE_SERVICE_HOST", "10.96.0.42")
+	t.Setenv("METADATA_SERVICE_SERVICE_PORT", "8080")
+	t.Setenv("METADATA_SERVICE_SERVICE_PORT_HTTP", "8080")
+	t.Setenv("METADATA_SERVICE_PORT_8080_TCP_ADDR", "10.96.0.42")
+	for _, tt := range []struct {
+		port string
+		want int
+	}{
+		{"tcp://10.96.0.42:8080", 9191},
+		{"tcp://[fd00::42]:8080", 9191},
+		{"9292", 9292},
+	} {
+		t.Run(tt.port, func(t *testing.T) {
+			viper.Reset()
+			t.Cleanup(viper.Reset)
+			t.Setenv("METADATA_SERVICE_PORT", tt.port)
+			initConfig()
+			if configReadErr != nil {
+				t.Fatal(configReadErr)
+			}
+			if config.Port != tt.want {
+				t.Errorf("port = %d, want %d", config.Port, tt.want)
+			}
+			if _, err := loadInboundSecurityConfig(viper.GetViper(), false); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestInitConfigLoadsConfigFromUserConfigDir(t *testing.T) {
 	viper.Reset()
 	t.Cleanup(viper.Reset)

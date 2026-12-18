@@ -192,6 +192,10 @@ func init() {
 func initConfig() {
 	config = DefaultConfig()
 	configReadErr = nil
+	if err := discardServiceLinkPort(); err != nil {
+		configReadErr = fmt.Errorf("discard service-link port: %w", err)
+		return
+	}
 
 	if cfgFile != "" {
 		viper.SetConfigFile(cfgFile)
@@ -329,6 +333,9 @@ func newRouter(appCtx context.Context, config *Config, features *generatedFeatur
 	trustProxies, err := requestip.TrustProxies(config.TrustedProxyCIDRs)
 	if err != nil {
 		return nil, err
+	}
+	if security == nil {
+		return nil, fmt.Errorf("inbound security is required")
 	}
 	r := chi.NewRouter()
 
