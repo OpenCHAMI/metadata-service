@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -276,6 +277,10 @@ func TestMetaDataHandler_WithInterfaces(t *testing.T) {
 	// Verify interfaces are included in vendor data
 	if len(metadata.InstanceData.V1.VendorData.Interfaces) != 2 {
 		t.Fatalf("Expected 2 interfaces in vendor data, got %d", len(metadata.InstanceData.V1.VendorData.Interfaces))
+	}
+	if !reflect.DeepEqual(metadata.InstanceData.VendorData, metadata.InstanceData.V1.VendorData) {
+		t.Fatalf("instance_data.vendor_data must match instance_data.v1.vendor_data, got %+v and %+v",
+			metadata.InstanceData.VendorData, metadata.InstanceData.V1.VendorData)
 	}
 
 	// Verify first interface

@@ -8,7 +8,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
-	"regexp"
 	"strings"
 	"time"
 
@@ -101,38 +100,6 @@ func hasTemplateVariableData(metadata map[string]interface{}, variable string) b
 	return true
 }
 
-// extractTemplateVariables finds {{var}} references.
-func extractTemplateVariables(tmpl string) []string {
-	re := regexp.MustCompile(`{{\s*([a-zA-Z0-9_\.]+)\s*}}`)
-	matches := re.FindAllStringSubmatch(tmpl, -1)
-	vars := make(map[string]struct{})
-	for _, m := range matches {
-		if len(m) > 1 {
-			vars[m[1]] = struct{}{}
-			if dot := regexp.MustCompile(`^([a-zA-Z0-9_]+)\.`); dot.MatchString(m[1]) {
-				root := dot.FindStringSubmatch(m[1])[1]
-				vars[root] = struct{}{}
-			}
-		}
-	}
-	loopRe := regexp.MustCompile(`{%\s*for\s+[a-zA-Z0-9_]+\s+in\s+([a-zA-Z0-9_\.]+)\s*%}`)
-	loopMatches := loopRe.FindAllStringSubmatch(tmpl, -1)
-	for _, m := range loopMatches {
-		if len(m) > 1 {
-			vars[m[1]] = struct{}{}
-			if dot := regexp.MustCompile(`^([a-zA-Z0-9_]+)\.`); dot.MatchString(m[1]) {
-				root := dot.FindStringSubmatch(m[1])[1]
-				vars[root] = struct{}{}
-			}
-		}
-	}
-	out := make([]string, 0, len(vars))
-	for v := range vars {
-		out = append(out, v)
-	}
-	return out
-}
-
 // sampleMetadata returns example metadata for validation.
 // Returns a cloud-init datasource-compliant structure wrapped in 'ds' key.
 func sampleMetadata() map[string]any {
@@ -193,6 +160,7 @@ func sampleMetadata() map[string]any {
 			"hostname":       "test-host",
 			"cluster-name":   "test-cluster",
 			"instance_data": map[string]any{
+				"vendor_data": vendordata,
 				"v1": map[string]any{
 					"cloud_name":        "OpenCHAMI",
 					"availability_zone": "us-west-1a",

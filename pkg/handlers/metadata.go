@@ -71,6 +71,7 @@ type InstanceData struct {
 		PublicKeys       []string   `json:"public-keys,omitempty" yaml:"public_keys,omitempty"`
 		VendorData       VendorData `json:"vendor-data,omitempty" yaml:"vendor_data,omitempty"`
 	} `json:"v1" yaml:"v1"`
+	VendorData VendorData `json:"-" yaml:"vendor_data,omitempty"`
 }
 
 // VendorData contains vendor-specific metadata
@@ -255,6 +256,9 @@ func generateMetaData(smd smdclient.SMDClient, component *smdclient.Component, g
 		instanceData.V1.VendorData.Interfaces = buildInterfacesArray(nics, ifaces)
 	}
 
+	// Publish the NoCloud vendor data at instance_data.vendor_data as well as
+	// the existing versioned path.
+	instanceData.VendorData = instanceData.V1.VendorData
 	metadata.InstanceData = instanceData
 	return metadata
 }
