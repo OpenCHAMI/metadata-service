@@ -5,7 +5,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
 	"github.com/openchami/fabrica/pkg/events"
 	"github.com/openchami/fabrica/pkg/fabrica"
 	"github.com/spf13/viper"
@@ -21,6 +24,41 @@ import (
 	"github.com/openchami/metadata-service/internal/storage"
 	"github.com/openchami/metadata-service/pkg/wireguard"
 )
+
+func TestRouterHealthRequestLogging(t *testing.T) {
+	var logs bytes.Buffer
+	previousLogger := middleware.DefaultLogger
+	t.Cleanup(func() { middleware.DefaultLogger = previousLogger })
+	middleware.DefaultLogger = middleware.RequestLogger(&middleware.DefaultLogFormatter{
+		Logger:  log.New(&logs, "", 0),
+		NoColor: true,
+	})
+	for _, tc := range []struct {
+		name  string
+		debug bool
+	}{
+		{"default", false},
+		{"debug", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := DefaultConfig()
+			cfg.Debug = tc.debug
+			r := newFeatureRouterWithConfig(t, cfg, func(context.Context, chi.Router) error { return nil })
+			logs.Reset()
+			if w := serveForTest(r, http.MethodGet, "/health", ""); w.Code != http.StatusOK {
+				t.Fatalf("GET /health returned %d", w.Code)
+			}
+			if got := strings.Contains(logs.String(), "/health"); got != tc.debug {
+				t.Fatalf("GET /health logged = %t, want %t; log: %s", got, tc.debug, logs.String())
+			}
+			logs.Reset()
+			serveForTest(r, http.MethodGet, "/openapi.json", "")
+			if !strings.Contains(logs.String(), "/openapi.json") {
+				t.Fatalf("GET /openapi.json was missing from request log: %s", logs.String())
+			}
+		})
+	}
+}
 
 // newFeatureRouterForTest builds the real router with generated features but
 // stubbed custom integrations, so only generated routes are protected.
