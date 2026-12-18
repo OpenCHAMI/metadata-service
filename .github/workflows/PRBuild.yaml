@@ -11,19 +11,19 @@ permissions:
 
 jobs:
   build:
-    uses: OpenCHAMI/github-actions/.github/workflows/build-check-goreleaser.yml@ab95730b1e6b98796973aefc98f2e2b8f54aadcf
+    uses: OpenCHAMI/github-actions/.github/workflows/build-check-goreleaser.yml@3220b13b5774f4777dfc07eb8237494c713d17d3
     with:
       go-version-file: go.mod
       goreleaser-version: v2.20.6
 
   rpmbuild:
-    uses: OpenCHAMI/github-actions/.github/workflows/build-rpm-quadlet.yml@ab95730b1e6b98796973aefc98f2e2b8f54aadcf
+    uses: OpenCHAMI/github-actions/.github/workflows/build-rpm-quadlet.yml@3220b13b5774f4777dfc07eb8237494c713d17d3
     with:
       artifact-name-unsigned-rpms: rpms-unsigned
 
   rpmvalidate:
     needs: rpmbuild
-    uses: OpenCHAMI/github-actions/.github/workflows/validate-rpm-quadlet.yml@ab95730b1e6b98796973aefc98f2e2b8f54aadcf
+    uses: OpenCHAMI/github-actions/.github/workflows/validate-rpm-quadlet.yml@3220b13b5774f4777dfc07eb8237494c713d17d3
     with:
       artifact-name-rpms: rpms-unsigned
       rpms: |
