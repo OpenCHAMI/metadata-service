@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nikolalohinski/gonja/v2"
+	"github.com/nikolalohinski/gonja/v2/exec"
 	"github.com/openchami/fabrica/pkg/fabrica"
 )
 
@@ -164,6 +166,21 @@ func sampleMetadata() map[string]any {
 		}},
 	}
 
+	// Build the v1.* data structure that templates will access via v1.*
+	v1Data := map[string]any{
+		"instance_id":       "x1000c0s0b0n0",
+		"local_hostname":    "test-host",
+		"hostname":          "test-host",
+		"cluster_name":      "test-cluster",
+		"cloud_name":        "OpenCHAMI",
+		"cloud_provider":    "OpenCHAMI",
+		"availability_zone": "us-west-1a",
+		"instance_type":     "compute",
+		"region":            "us-west-1",
+		"local_ipv4":        "192.0.2.1",
+		"public_keys":       "ssh-rsa AAAAB3Nza...",
+	}
+
 	// Build the core data structure that templates will access via ds.*
 	coreData := map[string]any{
 		"cluster_name":      "test-cluster",
@@ -210,9 +227,12 @@ func sampleMetadata() map[string]any {
 		},
 	}
 
-	// Wrap in 'ds' (datasource) key for cloud-init compliance
-	// This enables template variables like: {{ ds.meta_data.instance_data.v1.public_keys }}
 	return map[string]any{
+		// Provide top-level 'v1' data to match what cloud-init would set
+		// for instance data when rendering cloud-init templates
+		"v1": v1Data,
+		// Wrap in 'ds' (datasource) key for cloud-init compliance
+		// This enables template variables like: {{ ds.meta_data.instance_data.v1.public_keys }}
 		"ds": coreData,
 	}
 }
@@ -240,6 +260,28 @@ func (r *Group) Validate(ctx context.Context) error { //nolint: revive
 		r.Status.ErrorMessage = "missing required variables: " + fmt.Sprintf("%v", missing)
 		r.trackTemplateVersion(false, r.Status.ErrorMessage)
 		return fmt.Errorf("%s", r.Status.ErrorMessage)
+	}
+
+	// Only validate template rendering if it has the jinja header
+	if strings.Contains(r.Spec.Template, "## template: jinja") {
+		tmpl, err := gonja.FromString(r.Spec.Template)
+		if err != nil {
+			r.Status.Valid = false
+			r.Status.ErrorMessage = "failed to parse jinja template"
+			r.Status.ErrorDetails = err.Error()
+			r.trackTemplateVersion(false, r.Status.ErrorMessage)
+			return fmt.Errorf("%s: %w", r.Status.ErrorMessage, err)
+		}
+
+		context := exec.NewContext(merged)
+		_, err = tmpl.ExecuteToBytes(context)
+		if err != nil {
+			r.Status.Valid = false
+			r.Status.ErrorMessage = "failed to render jinja template"
+			r.Status.ErrorDetails = err.Error()
+			r.trackTemplateVersion(false, r.Status.ErrorMessage)
+			return fmt.Errorf("%s: %w", r.Status.ErrorMessage, err)
+		}
 	}
 
 	r.Status.Valid = true

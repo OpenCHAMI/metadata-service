@@ -13,6 +13,8 @@ import (
 	"strings"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/nikolalohinski/gonja/v2"
+	"github.com/nikolalohinski/gonja/v2/exec"
 	cloudinitv1 "github.com/openchami/metadata-service/apis/cloud-init.openchami.io/v1"
 	"github.com/openchami/metadata-service/pkg/smdclient"
 	"github.com/rs/zerolog/log"
@@ -261,7 +263,7 @@ func generateMetaData(smd smdclient.SMDClient, component *smdclient.Component, g
 
 func buildTemplateContext(metadata MetaData) map[string]any {
 	// Build core context structure
-	ctx := map[string]any{
+	v1medata := map[string]any{
 		"instance_id":    metadata.InstanceID,
 		"local_hostname": metadata.LocalHostname,
 		"hostname":       metadata.Hostname,
@@ -269,14 +271,15 @@ func buildTemplateContext(metadata MetaData) map[string]any {
 	}
 
 	v1 := metadata.InstanceData.V1
-	ctx["cloud_name"] = v1.CloudName
-	ctx["availability_zone"] = v1.AvailabilityZone
-	ctx["instance_type"] = v1.InstanceType
-	ctx["region"] = v1.Region
-	ctx["local_ipv4"] = v1.LocalIPv4
-	ctx["cloud_provider"] = v1.CloudProvider
-	ctx["public_keys"] = v1.PublicKeys
+	v1medata["cloud_name"] = v1.CloudName
+	v1medata["availability_zone"] = v1.AvailabilityZone
+	v1medata["instance_type"] = v1.InstanceType
+	v1medata["region"] = v1.Region
+	v1medata["local_ipv4"] = v1.LocalIPv4
+	v1medata["cloud_provider"] = v1.CloudProvider
+	v1medata["public_keys"] = v1.PublicKeys
 
+	ctx := v1medata
 	vendorData := map[string]any{
 		"version":             v1.VendorData.Version,
 		"cloud_init_base_url": v1.VendorData.CloudInitBaseURL,
@@ -304,10 +307,13 @@ func buildTemplateContext(metadata MetaData) map[string]any {
 		}
 	}
 
-	// Wrap in 'ds' (datasource) key for cloud-init standards compliance
-	// This enables template variables like: {{ ds.meta_data.instance_data.v1.public_keys }}
-	// and matches the validation structure in group_types.go
 	return map[string]any{
+		// Provide top-level 'v1' data to match what cloud-init would set
+		// for instance data when rendering cloud-init templates
+		"v1": v1medata,
+		// Wrap in 'ds' (datasource) key for cloud-init standards compliance
+		// This enables template variables like: {{ ds.meta_data.instance_data.v1.public_keys }}
+		// and matches the validation structure in group_types.go
 		"ds": ctx,
 	}
 }
@@ -575,6 +581,17 @@ func GroupUserDataHandler(smd smdclient.SMDClient, store Store) http.HandlerFunc
 			return
 		}
 
+		// Only render templates with explicit jinja header, pass others through unchanged
+		if !strings.Contains(groupData.Spec.Template, "## template: jinja") {
+			log.Debug().Msgf("Group %s template has no jinja header, passing through unchanged", groupName)
+			w.Header().Set("Content-Type", "text/cloud-config")
+			w.WriteHeader(http.StatusOK)
+			if _, err := w.Write([]byte(groupData.Spec.Template)); err != nil {
+				log.Error().Err(err).Msg("Failed to write response")
+			}
+			return
+		}
+
 		// Get component info for metadata context
 		component, err := smd.ComponentInformation(id)
 		if err != nil {
@@ -594,9 +611,25 @@ func GroupUserDataHandler(smd smdclient.SMDClient, store Store) http.HandlerFunc
 			merged[k] = v
 		}
 
+		// Parse and execute the template with merged context
+		tmpl, err := gonja.FromString(groupData.Spec.Template)
+		if err != nil {
+			log.Error().Err(err).Msgf("Failed to parse template for group %s", groupName)
+			http.Error(w, "failed to parse template", http.StatusInternalServerError)
+			return
+		}
+
+		context := exec.NewContext(merged)
+		rendered, err := tmpl.ExecuteToBytes(context)
+		if err != nil {
+			log.Error().Err(err).Msgf("Failed to execute template for group %s", groupName)
+			http.Error(w, "failed to execute template", http.StatusInternalServerError)
+			return
+		}
+
 		w.Header().Set("Content-Type", "text/cloud-config")
 		w.WriteHeader(http.StatusOK)
-		if _, err := w.Write([]byte(groupData.Spec.Template)); err != nil {
+		if _, err := w.Write(rendered); err != nil {
 			log.Error().Err(err).Msg("Failed to write response")
 		}
 	}

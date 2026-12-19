@@ -547,11 +547,15 @@ func TestGroupUserDataHandler(t *testing.T) {
 			"compute": {
 				Spec: group.GroupSpec{
 					Description: "Compute nodes",
-					Template: `#cloud-config
+					Template: `## template: jinja
+#cloud-config
 hostname: {{ ds.hostname }}
 fqdn: {{ ds.hostname }}.testcluster.local
+custom_setting: {{ custom_value }}
 `,
-					MetaData: map[string]string{},
+					MetaData: map[string]string{
+						"custom_value": "my-custom-setting",
+					},
 				},
 			},
 		},
@@ -583,10 +587,11 @@ fqdn: {{ ds.hostname }}.testcluster.local
 		t.Fatalf("Failed to read response body: %v", err)
 	}
 
-	expected := `#cloud-config
-hostname: {{ ds.hostname }}
-fqdn: {{ ds.hostname }}.testcluster.local
-`
+	expected := `## template: jinja
+#cloud-config
+hostname: tc1000
+fqdn: tc1000.testcluster.local
+custom_setting: my-custom-setting`
 	if string(body) != expected {
 		t.Errorf("Expected body:\n%s\nGot:\n%s", expected, string(body))
 	}
@@ -1126,7 +1131,8 @@ func TestGroupUserDataHandler_WithNetworkConfig(t *testing.T) {
 			"network-config": {
 				Spec: group.GroupSpec{
 					Description: "Network configuration for nodes",
-					Template: `#cloud-config
+					Template: `## template: jinja
+#cloud-config
 network:
   version: 1
   config:
@@ -1167,11 +1173,26 @@ network:
 		t.Fatalf("Failed to read response body: %v", err)
 	}
 
-	template := string(body)
-
-	// Verify output matches the original template, un-rendered
-	if template != store.groupData["network-config"].Spec.Template {
-		t.Errorf("Expected same template, got other template:\n%s", template)
+	expected := `## template: jinja
+#cloud-config
+network:
+  version: 1
+  config:
+    - type: physical
+      name: eth0
+      mac_address: b4:2e:99:be:1a:6d
+      subnets:
+        - type: static
+          address: 10.252.0.26/24
+    - type: physical
+      name: eth1
+      mac_address: b4:2e:99:be:1a:6e
+      subnets:
+        - type: static
+          address: 10.100.0.26/24
+`
+	if string(body) != expected {
+		t.Errorf("Expected rendered body:\n%s\nGot:\n%s", expected, string(body))
 	}
 }
 
