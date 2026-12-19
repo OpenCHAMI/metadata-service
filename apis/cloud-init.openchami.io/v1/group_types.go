@@ -166,6 +166,21 @@ func sampleMetadata() map[string]any {
 		}},
 	}
 
+	// Build the v1.* data structure that templates will access via v1.*
+	v1Data := map[string]any{
+		"instance_id":       "x1000c0s0b0n0",
+		"local_hostname":    "test-host",
+		"hostname":          "test-host",
+		"cluster_name":      "test-cluster",
+		"cloud_name":        "OpenCHAMI",
+		"cloud_provider":    "OpenCHAMI",
+		"availability_zone": "us-west-1a",
+		"instance_type":     "compute",
+		"region":            "us-west-1",
+		"local_ipv4":        "192.0.2.1",
+		"public_keys":       "ssh-rsa AAAAB3Nza...",
+	}
+
 	// Build the core data structure that templates will access via ds.*
 	coreData := map[string]any{
 		"cluster_name":      "test-cluster",
@@ -212,9 +227,12 @@ func sampleMetadata() map[string]any {
 		},
 	}
 
-	// Wrap in 'ds' (datasource) key for cloud-init compliance
-	// This enables template variables like: {{ ds.meta_data.instance_data.v1.public_keys }}
 	return map[string]any{
+		// Provide top-level 'v1' data to match what cloud-init would set
+		// for instance data when rendering cloud-init templates
+		"v1": v1Data,
+		// Wrap in 'ds' (datasource) key for cloud-init compliance
+		// This enables template variables like: {{ ds.meta_data.instance_data.v1.public_keys }}
 		"ds": coreData,
 	}
 }

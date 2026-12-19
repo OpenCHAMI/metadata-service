@@ -262,7 +262,7 @@ func generateMetaData(smd smdclient.SMDClient, component *smdclient.Component, g
 
 func buildTemplateContext(metadata MetaData) map[string]any {
 	// Build core context structure
-	ctx := map[string]any{
+	v1medata := map[string]any{
 		"instance_id":    metadata.InstanceID,
 		"local_hostname": metadata.LocalHostname,
 		"hostname":       metadata.Hostname,
@@ -270,14 +270,15 @@ func buildTemplateContext(metadata MetaData) map[string]any {
 	}
 
 	v1 := metadata.InstanceData.V1
-	ctx["cloud_name"] = v1.CloudName
-	ctx["availability_zone"] = v1.AvailabilityZone
-	ctx["instance_type"] = v1.InstanceType
-	ctx["region"] = v1.Region
-	ctx["local_ipv4"] = v1.LocalIPv4
-	ctx["cloud_provider"] = v1.CloudProvider
-	ctx["public_keys"] = v1.PublicKeys
+	v1medata["cloud_name"] = v1.CloudName
+	v1medata["availability_zone"] = v1.AvailabilityZone
+	v1medata["instance_type"] = v1.InstanceType
+	v1medata["region"] = v1.Region
+	v1medata["local_ipv4"] = v1.LocalIPv4
+	v1medata["cloud_provider"] = v1.CloudProvider
+	v1medata["public_keys"] = v1.PublicKeys
 
+	ctx := v1medata
 	vendorData := map[string]any{
 		"version":             v1.VendorData.Version,
 		"cloud_init_base_url": v1.VendorData.CloudInitBaseURL,
@@ -305,10 +306,13 @@ func buildTemplateContext(metadata MetaData) map[string]any {
 		}
 	}
 
-	// Wrap in 'ds' (datasource) key for cloud-init standards compliance
-	// This enables template variables like: {{ ds.meta_data.instance_data.v1.public_keys }}
-	// and matches the validation structure in group_types.go
 	return map[string]any{
+		// Provide top-level 'v1' data to match what cloud-init would set
+		// for instance data when rendering cloud-init templates
+		"v1": v1medata,
+		// Wrap in 'ds' (datasource) key for cloud-init standards compliance
+		// This enables template variables like: {{ ds.meta_data.instance_data.v1.public_keys }}
+		// and matches the validation structure in group_types.go
 		"ds": ctx,
 	}
 }
