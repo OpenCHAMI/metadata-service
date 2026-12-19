@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nikolalohinski/gonja/v2"
+	"github.com/nikolalohinski/gonja/v2/exec"
 	"github.com/openchami/fabrica/pkg/fabrica"
 )
 
@@ -240,6 +242,28 @@ func (r *Group) Validate(ctx context.Context) error { //nolint: revive
 		r.Status.ErrorMessage = "missing required variables: " + fmt.Sprintf("%v", missing)
 		r.trackTemplateVersion(false, r.Status.ErrorMessage)
 		return fmt.Errorf("%s", r.Status.ErrorMessage)
+	}
+
+	// Only validate template rendering if it has the jinja header
+	if strings.Contains(r.Spec.Template, "## template: jinja") {
+		tmpl, err := gonja.FromString(r.Spec.Template)
+		if err != nil {
+			r.Status.Valid = false
+			r.Status.ErrorMessage = "failed to parse jinja template"
+			r.Status.ErrorDetails = err.Error()
+			r.trackTemplateVersion(false, r.Status.ErrorMessage)
+			return fmt.Errorf("%s: %w", r.Status.ErrorMessage, err)
+		}
+
+		context := exec.NewContext(merged)
+		_, err = tmpl.ExecuteToBytes(context)
+		if err != nil {
+			r.Status.Valid = false
+			r.Status.ErrorMessage = "failed to render jinja template"
+			r.Status.ErrorDetails = err.Error()
+			r.trackTemplateVersion(false, r.Status.ErrorMessage)
+			return fmt.Errorf("%s: %w", r.Status.ErrorMessage, err)
+		}
 	}
 
 	r.Status.Valid = true
