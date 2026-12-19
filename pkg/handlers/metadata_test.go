@@ -521,7 +521,8 @@ func TestGroupUserDataHandler(t *testing.T) {
 			"compute": {
 				Spec: group.GroupSpec{
 					Description: "Compute nodes",
-					Template: `#cloud-config
+					Template: `## template: jinja
+#cloud-config
 hostname: {{ ds.hostname }}
 fqdn: {{ ds.hostname }}.testcluster.local
 custom_setting: {{ custom_value }}
@@ -560,7 +561,8 @@ custom_setting: {{ custom_value }}
 		t.Fatalf("Failed to read response body: %v", err)
 	}
 
-	expected := `#cloud-config
+	expected := `## template: jinja
+#cloud-config
 hostname: tc1000
 fqdn: tc1000.testcluster.local
 custom_setting: my-custom-setting`
@@ -1026,7 +1028,8 @@ func TestGroupUserDataHandler_WithNetworkConfig(t *testing.T) {
 			"network-config": {
 				Spec: group.GroupSpec{
 					Description: "Network configuration for nodes",
-					Template: `#cloud-config
+					Template: `## template: jinja
+#cloud-config
 network:
   version: 1
   config:
@@ -1067,7 +1070,8 @@ network:
 		t.Fatalf("Failed to read response body: %v", err)
 	}
 
-	expected := `#cloud-config
+	expected := `## template: jinja
+#cloud-config
 network:
   version: 1
   config:

@@ -143,3 +143,32 @@ disable_root: false
 		}
 	}
 }
+
+func TestGroupValidatePlainCloudConfigNoJinja(t *testing.T) {
+	t.Parallel()
+
+	// Test case: plain cloud-config without jinja header should pass through unchanged
+	// This is the issue #109 case - templates like "{{ v1.local_hostname }}" without
+	// "## template: jinja" header should NOT be rendered by Jinja, they pass through as-is
+	// for cloud-init to handle (or remain as literal text if cloud-init doesn't process them)
+	group := &Group{
+		Spec: GroupSpec{
+			Template: `#cloud-config
+hostname: my-static-hostname
+`,
+		},
+	}
+
+	if err := group.Validate(context.Background()); err != nil {
+		t.Fatalf("Validate() returned error for plain cloud-config: %v", err)
+	}
+
+	if !group.Status.Valid {
+		t.Fatalf("expected plain cloud-config group to be valid, got status: %+v", group.Status)
+	}
+
+	// Plain cloud-config without Jinja syntax should have no required template variables
+	if len(group.Status.RequiredVariables) != 0 {
+		t.Fatalf("expected no required variables for plain cloud-config, got %v", group.Status.RequiredVariables)
+	}
+}

@@ -565,6 +565,17 @@ func GroupUserDataHandler(smd smdclient.SMDClient, store Store) http.HandlerFunc
 			return
 		}
 
+		// Only render templates with explicit jinja header, pass others through unchanged
+		if !strings.Contains(groupData.Spec.Template, "## template: jinja") {
+			log.Debug().Msgf("Group %s template has no jinja header, passing through unchanged", groupName)
+			w.Header().Set("Content-Type", "text/cloud-config")
+			w.WriteHeader(http.StatusOK)
+			if _, err := w.Write([]byte(groupData.Spec.Template)); err != nil {
+				log.Error().Err(err).Msg("Failed to write response")
+			}
+			return
+		}
+
 		// Get component info for metadata context
 		component, err := smd.ComponentInformation(id)
 		if err != nil {
