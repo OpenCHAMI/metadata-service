@@ -112,8 +112,12 @@ This endpoint is intentionally a no-op so user overrides can still be layered by
 Returns a `#include` list of group templates for the requesting node.
 
 Current behavior
-- Uses `ClusterDefaults.Spec.BaseURL` or `InstanceInfo.Spec.CloudInitBaseURL` when building URLs
+- Uses `ClusterDefaults.spec.base_url` to build include URLs. A node's
+  `InstanceInfo.spec.cloud_init_base_url` takes precedence when set.
 - Includes only groups with non-empty templates
+- Returns HTTP 500 if a template needs an include URL and the selected base URL
+  is missing or is invalid as an absolute HTTP or HTTPS URL. Nodes with no
+  templates receive an empty `#include` list even without a base URL.
 - Still exposes metadata for empty-template groups in `/meta-data`
 
 Example response after creating `compute` and `green` groups:

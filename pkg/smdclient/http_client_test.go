@@ -5,6 +5,7 @@ package smdclient
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -400,7 +401,7 @@ func TestHTTPClientEthernetNICInfoParsesAndCaches(t *testing.T) {
 	}
 }
 
-func TestHTTPClientListComponentsPrimesIDCache(t *testing.T) {
+func TestHTTPClientListComponentsDoesNotBypassOwnerCheck(t *testing.T) {
 	var listCalls int32
 	var ifaceLookupCalls int32
 
@@ -413,7 +414,10 @@ func TestHTTPClientListComponentsPrimesIDCache(t *testing.T) {
 		case "/hsm/v2/Inventory/EthernetInterfaces":
 			atomic.AddInt32(&ifaceLookupCalls, 1)
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`[]`))
+			_, _ = w.Write([]byte(`[
+				{"ID":"001","ComponentID":"x1000c0s0b0n0","IPAddresses":[{"IPAddress":"10.252.0.26"}]},
+				{"ID":"002","ComponentID":"x1000c0s0b0n1","IPAddresses":[{"IPAddress":"10.252.0.26"}]}
+			]`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -430,17 +434,14 @@ func TestHTTPClientListComponentsPrimesIDCache(t *testing.T) {
 	}
 
 	id, err := client.IDfromIP("10.252.0.26")
-	if err != nil {
-		t.Fatalf("IDfromIP returned error after ListComponents: %v", err)
-	}
-	if id != "x1000c0s0b0n0" {
-		t.Fatalf("expected cached ID x1000c0s0b0n0, got %q", id)
+	if id != "" || !errors.Is(err, ErrAmbiguousIPOwner) {
+		t.Fatalf("IDfromIP returned %q, %v after ListComponents, want ambiguity", id, err)
 	}
 
 	if got := atomic.LoadInt32(&listCalls); got != 1 {
 		t.Fatalf("expected one /State/Components request, got %d", got)
 	}
-	if got := atomic.LoadInt32(&ifaceLookupCalls); got != 0 {
-		t.Fatalf("expected no EthernetInterfaces lookup due to ID cache, got %d", got)
+	if got := atomic.LoadInt32(&ifaceLookupCalls); got != 1 {
+		t.Fatalf("expected one EthernetInterfaces lookup, got %d", got)
 	}
 }

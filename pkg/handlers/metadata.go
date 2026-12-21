@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 
@@ -497,26 +498,37 @@ func VendorDataHandler(smd smdclient.SMDClient, store Store) http.HandlerFunc {
 		// Get base URL
 		clusterDefaults, err := store.GetClusterDefaults()
 		baseURL := ""
-		if err == nil {
+		if err == nil && clusterDefaults != nil {
 			baseURL = clusterDefaults.BaseURL
 		}
 
 		// Check for instance-specific override
 		instanceInfo, err := store.GetInstanceInfo(id)
-		if err == nil && instanceInfo.CloudInitBaseURL != "" {
+		if err == nil && instanceInfo != nil && instanceInfo.CloudInitBaseURL != "" {
 			baseURL = instanceInfo.CloudInitBaseURL
 		}
 
 		// Build include list, filtering out groups with no content (issue #100 fix)
 		payload := "#include\n"
+		var includeBase *url.URL
 		for _, groupName := range groups {
 			// Skip groups with no content to avoid empty cloud-config MIME parts
 			groupData, err := store.GetGroupData(groupName)
-			if err != nil || groupData.Spec.Template == "" {
+			if err != nil || groupData == nil || groupData.Spec.Template == "" {
 				log.Debug().Msgf("Skipping empty group %s from vendor-data include list", groupName)
 				continue
 			}
-			payload += fmt.Sprintf("%s/%s.yaml\n", baseURL, groupName)
+			if includeBase == nil {
+				includeBase, err = url.Parse(baseURL)
+				if err != nil || includeBase.Hostname() == "" ||
+					(includeBase.Scheme != "http" && includeBase.Scheme != "https") {
+					const message = "vendor-data requires an absolute HTTP(S) base URL"
+					log.Error().Str("component", id).Str("group", groupName).Msg(message)
+					http.Error(w, message, http.StatusInternalServerError)
+					return
+				}
+			}
+			payload += includeBase.JoinPath(url.PathEscape(groupName)+".yaml").String() + "\n"
 		}
 
 		w.Header().Set("Content-Type", "text/plain")
