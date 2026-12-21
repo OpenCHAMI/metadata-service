@@ -15,18 +15,20 @@ var (
 	templateTagPattern    = regexp.MustCompile(`(?s)\{\{.*?\}\}|\{%.*?%\}|\{#.*?#\}`)
 	templateRawEndPattern = regexp.MustCompile(`\{%[-+]?\s*endraw\s*[-+]?%\}`)
 	templatePathPattern   = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*(?:\.[a-zA-Z0-9_]+)*$`)
-	templateForPattern    = regexp.MustCompile(`^for\s+([a-zA-Z_][a-zA-Z0-9_]*(?:\s*,\s*[a-zA-Z_][a-zA-Z0-9_]*)*)\s+in\s+(.+)$`)
+	templateNamePattern   = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
+	templateForPattern    = regexp.MustCompile(`(?s)^for\s+([a-zA-Z_][a-zA-Z0-9_]*(?:\s*,\s*[a-zA-Z_][a-zA-Z0-9_]*)*)\s+in\s+(.+)$`)
+	templateSetPattern    = regexp.MustCompile(`(?s)^set\s+([a-zA-Z_][a-zA-Z0-9_]*(?:\s*,\s*[a-zA-Z_][a-zA-Z0-9_]*)*)\s*=\s*(.+)$`)
+	templateMacroPattern  = regexp.MustCompile(`(?s)^macro\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*\((.*)\)$`)
 )
 
 type templateBlock struct {
 	kind    string
 	targets []string
-	active  bool
 }
 
 // extractTemplateVariables is a best-effort scan, not a Jinja syntax validator.
-// It recognizes simple paths in output expressions and loop iterables; filters,
-// calls, indexing, compound expressions, and other Jinja block scopes are not parsed.
+// It recognizes simple paths and bindings in loops, inline set, with, and macro.
+// Filters, calls, indexing, compound expressions, and other Jinja block scopes are not parsed.
 func extractTemplateVariables(tmpl string) []string {
 	var blocks []templateBlock
 	variables := make(map[string]struct{})
@@ -69,7 +71,7 @@ func extractTemplateVariables(tmpl string) []string {
 			}
 			targets = append(targets, "loop")
 			changeTemplateBindings(bindings, targets, 1)
-			blocks = append(blocks, templateBlock{kind: "for", targets: targets, active: true})
+			blocks = append(blocks, templateBlock{kind: "for", targets: targets})
 			continue
 		}
 		keyword := content
@@ -81,20 +83,50 @@ func extractTemplateVariables(tmpl string) []string {
 		switch keyword {
 		case "if":
 			blocks = append(blocks, templateBlock{kind: "if"})
+		case "set":
+			if match := templateSetPattern.FindStringSubmatch(content); match != nil {
+				addTemplateVariable(variables, bindings, strings.TrimSpace(match[2]))
+				targets := strings.Split(match[1], ",")
+				for i := range targets {
+					targets[i] = strings.TrimSpace(targets[i])
+				}
+				bindInTemplateScope(blocks, bindings, targets)
+			}
+		case "with", "macro":
+			args := content[len(keyword):]
+			if keyword == "macro" {
+				match := templateMacroPattern.FindStringSubmatch(content)
+				if match == nil {
+					continue
+				}
+				bindInTemplateScope(blocks, bindings, []string{match[1]})
+				args = match[2]
+			}
+			var targets []string
+			for _, arg := range splitTemplateArguments(args) {
+				name, value, assigned := strings.Cut(arg, "=")
+				name = strings.TrimSpace(name)
+				if templateNamePattern.MatchString(name) && (assigned || keyword == "macro") {
+					if keyword == "with" {
+						addTemplateVariable(variables, bindings, strings.TrimSpace(value))
+					}
+					targets = append(targets, name)
+				}
+			}
+			changeTemplateBindings(bindings, targets, 1)
+			blocks = append(blocks, templateBlock{kind: keyword, targets: targets})
 		case "else":
 			if len(blocks) > 0 {
 				block := &blocks[len(blocks)-1]
-				if block.kind == "for" && block.active {
+				if block.kind == "for" {
 					changeTemplateBindings(bindings, block.targets, -1)
-					block.active = false
+					block.targets = nil
 				}
 			}
-		case "endif", "endfor":
+		case "endif", "endfor", "endwith", "endmacro":
 			if len(blocks) > 0 && "end"+blocks[len(blocks)-1].kind == keyword {
 				block := blocks[len(blocks)-1]
-				if block.active {
-					changeTemplateBindings(bindings, block.targets, -1)
-				}
+				changeTemplateBindings(bindings, block.targets, -1)
 				blocks = blocks[:len(blocks)-1]
 			}
 		}
@@ -106,6 +138,50 @@ func extractTemplateVariables(tmpl string) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// If statements do not introduce a Jinja scope. A binding made inside one
+// belongs to the nearest enclosing scope, or to the template itself.
+func bindInTemplateScope(blocks []templateBlock, bindings map[string]int, targets []string) {
+	changeTemplateBindings(bindings, targets, 1)
+	for i := len(blocks) - 1; i >= 0; i-- {
+		if blocks[i].kind != "if" {
+			blocks[i].targets = append(blocks[i].targets, targets...)
+			return
+		}
+	}
+}
+
+// Split only top-level commas. Defaults can contain strings, calls, or collections.
+func splitTemplateArguments(args string) []string {
+	var parts []string
+	start, depth := 0, 0
+	var quote byte
+	for i := 0; i < len(args); i++ {
+		c := args[i]
+		if quote != 0 {
+			if c == '\\' {
+				i++
+			} else if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch c {
+		case '\'', '"':
+			quote = c
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			depth--
+		case ',':
+			if depth == 0 {
+				parts = append(parts, args[start:i])
+				start = i + 1
+			}
+		}
+	}
+	return append(parts, args[start:])
 }
 
 func changeTemplateBindings(bindings map[string]int, targets []string, delta int) {

@@ -120,6 +120,36 @@ func TestGroupValidateLoopScope(t *testing.T) {
 			required: []string{"ds", "ds.interfaces"},
 		},
 		{
+			name:     "set initializer still checks external paths",
+			template: `{% set host = ds.missing_path %}{{ host }}`,
+			required: []string{"ds", "ds.missing_path"},
+			missing:  "ds.missing_path",
+		},
+		{
+			name:     "set belongs to enclosing loop instead of if",
+			template: `{% for iface in ds.interfaces %}{% if iface %}{% set address = iface.ip %}{% endif %}{{ address }}{% endfor %}{{ address }}`,
+			required: []string{"address", "ds", "ds.interfaces"},
+			missing:  "address",
+		},
+		{
+			name:     "with initializers use outer scope",
+			template: `{% with host = ds.hostname, alias = host.name %}{{ host }}{{ alias }}{% endwith %}`,
+			required: []string{"ds", "ds.hostname", "host", "host.name"},
+			missing:  "host.name",
+		},
+		{
+			name:     "with locals end with the block",
+			template: `{% with host = ds.hostname, labels = ['a,b'] %}{{ host }}{{ labels }}{% endwith %}{{ labels }}`,
+			required: []string{"ds", "ds.hostname", "labels"},
+			missing:  "labels",
+		},
+		{
+			name:     "macro parameters with defaults end with the macro",
+			template: `{% macro item(a = helper('x,y'), b = 'quoted,comma') %}{{ a }}{{ b }}{% endmacro %}{{ b }}`,
+			required: []string{"b"},
+			missing:  "b",
+		},
+		{
 			name:     "comments and raw regions are ignored",
 			template: `{# {% for hidden in absent %} {{ bogus.value }} #}{% raw %}{% for fake in absent %}{{ fake.name }}{% endfor %}{% endraw %}{{ hidden.name }}`,
 			required: []string{"hidden", "hidden.name"},
