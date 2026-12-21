@@ -163,7 +163,7 @@ cat > compute-group.json <<'EOF'
   },
   "spec": {
     "description": "Compute nodes",
-    "template": "#cloud-config\nhostname: {{ hostname }}\nwrite_files:\n  - path: /etc/node-role\n    content: |\n      ROLE={{ role }}\n      NID={{ nid }}\n      SCHEDULER={{ scheduler }}\n",
+    "template": "## template: jinja\n#cloud-config\nwrite_files:\n  - path: /etc/node-role\n    content: |\n      ROLE={{ ds.meta_data.instance_data.v1.vendor_data.role }}\n      NID={{ ds.meta_data.instance_data.v1.vendor_data.nid }}\n      SCHEDULER={{ ds.meta_data.instance_data.v1.vendor_data.groups['compute']['scheduler'] }}\n",
     "metaData": {
       "scheduler": "slurm",
       "partition": "compute"
@@ -173,7 +173,7 @@ cat > compute-group.json <<'EOF'
 }
 EOF
 
-./bin/metadata-service-client group create --spec compute-group.json
+./bin/metadata-service-client group create < compute-group.json
 ```
 
 **List:**
@@ -195,11 +195,11 @@ EOF
 ./bin/metadata-service-client group get group-abc123 --output json > compute.json
 
 # Edit template
-jq '.spec.template = "#cloud-config\nhostname: {{ hostname }}\n# Updated template"' \
+jq '.spec.template = "## template: jinja\n#cloud-config\nhostname: {{ ds.meta_data.instance_data.v1.hostname }}"' \
   compute.json > compute-updated.json
 
 # Update
-./bin/metadata-service-client group update group-abc123 --spec compute-updated.json
+./bin/metadata-service-client group update group-abc123 < compute-updated.json
 ```
 
 **Delete:**
@@ -209,14 +209,16 @@ jq '.spec.template = "#cloud-config\nhostname: {{ hostname }}\n# Updated templat
 
 ### InstanceInfo
 
-Per-instance overrides for specific nodes.
+Set per-node strings in `metadata.labels` and `metadata.annotations`. Group templates can read these alongside group defaults. See [One group template with per-node overrides](../CLOUDINIT.md#one-group-template-with-per-node-overrides).
 
 **Create:**
 ```bash
 cat > instance-override.json <<'EOF'
 {
   "metadata": {
-    "name": "x1000c0s0b0n0"
+    "name": "x1000c0s0b0n0",
+    "labels": {"ipoib_interface": "ib1"},
+    "annotations": {"apps_volume": "nfs-alt.example.org:/apps"}
   },
   "spec": {
     "instance_id": "x1000c0s0b0n0",
@@ -230,7 +232,7 @@ cat > instance-override.json <<'EOF'
 }
 EOF
 
-./bin/metadata-service-client instanceinfo create --spec instance-override.json
+./bin/metadata-service-client instanceinfo create < instance-override.json
 ```
 
 **List:**
