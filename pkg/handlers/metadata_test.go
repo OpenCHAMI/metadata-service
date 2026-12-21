@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/openchami/fabrica/pkg/fabrica"
 	group "github.com/openchami/metadata-service/apis/cloud-init.openchami.io/v1"
 	"github.com/openchami/metadata-service/pkg/handlers"
 	"github.com/openchami/metadata-service/pkg/smdclient"
@@ -97,7 +98,14 @@ func TestMetaDataHandler(t *testing.T) {
 			NidLength:        4,
 			PublicKeys:       []string{"ssh-rsa AAAAB3... default@key"},
 		},
-		instanceInfo: map[string]*handlers.InstanceInfo{},
+		instanceInfo: map[string]*handlers.InstanceInfo{
+			"x1000c0s0b0n0": {
+				Metadata: fabrica.Metadata{
+					Labels:      map[string]string{"app": "test-app", "env": "test"},
+					Annotations: map[string]string{"description": "test instance", "owner": "qa-team"},
+				},
+			},
+		},
 		groupData: map[string]*group.Group{
 			"compute": {
 				Spec: group.GroupSpec{
@@ -177,6 +185,29 @@ func TestMetaDataHandler(t *testing.T) {
 	} else {
 		if desc, ok := computeGroup["description"].(string); !ok || desc != "Compute nodes" {
 			t.Errorf("Expected compute group description 'Compute nodes', got '%v'", computeGroup["description"])
+		}
+	}
+
+	// Check instance metadata labels and annotations
+	if metadata.InstanceData.V1.VendorData.Instance.Labels == nil {
+		t.Error("Expected instance labels to be set")
+	} else {
+		if labels := metadata.InstanceData.V1.VendorData.Instance.Labels; labels["app"] != "test-app" {
+			t.Errorf("Expected label 'app=test-app', got '%s'", labels["app"])
+		}
+		if labels := metadata.InstanceData.V1.VendorData.Instance.Labels; labels["env"] != "test" {
+			t.Errorf("Expected label 'env=test', got '%s'", labels["env"])
+		}
+	}
+
+	if metadata.InstanceData.V1.VendorData.Instance.Annotations == nil {
+		t.Error("Expected instance annotations to be set")
+	} else {
+		if annotations := metadata.InstanceData.V1.VendorData.Instance.Annotations; annotations["description"] != "test instance" {
+			t.Errorf("Expected annotation 'description=test instance', got '%s'", annotations["description"])
+		}
+		if annotations := metadata.InstanceData.V1.VendorData.Instance.Annotations; annotations["owner"] != "qa-team" {
+			t.Errorf("Expected annotation 'owner=qa-team', got '%s'", annotations["owner"])
 		}
 	}
 }
@@ -854,6 +885,184 @@ func TestVendorDataHandler_Issue100_AllGroupsEmpty(t *testing.T) {
 	}
 	if lines[0] != "#include" {
 		t.Errorf("Expected '#include', got '%s'", lines[0])
+	}
+}
+
+// TestMetaDataHandler_WithInstanceMetadata verifies that instance labels and annotations
+// are correctly included in the vendor_data.instance section
+func TestMetaDataHandler_WithInstanceMetadata(t *testing.T) {
+	// Setup mock SMD client
+	smd := smdclient.NewMockSMDClient()
+	smd.AddComponent(&smdclient.Component{
+		ID:   "x1000c0s0b0n0",
+		NID:  1000,
+		Role: "compute",
+		IP:   "10.0.0.100",
+	})
+	smd.AddGroupMembership("x1000c0s0b0n0", []string{"compute"})
+
+	// Setup mock store with instance metadata (labels and annotations)
+	store := &mockStore{
+		clusterDefaults: &handlers.ClusterDefaults{
+			ClusterName:   "testcluster",
+			ShortName:     "tc",
+			NidLength:     4,
+			CloudProvider: "OpenCHAMI",
+			Region:        "us-test-1",
+		},
+		instanceInfo: map[string]*handlers.InstanceInfo{
+			"x1000c0s0b0n0": {
+				InstanceID:    "x1000c0s0b0n0",
+				LocalHostname: "tc1000",
+				Hostname:      "tc1000.testcluster.local",
+				Metadata: fabrica.Metadata{
+					Labels: map[string]string{
+						"app":     "my-app",
+						"env":     "production",
+						"version": "1.2.3",
+					},
+					Annotations: map[string]string{
+						"description": "Production compute node",
+						"owner":       "platform-team",
+						"cost-center": "engineering",
+					},
+				},
+			},
+		},
+		groupData: map[string]*group.Group{
+			"compute": {
+				Spec: group.GroupSpec{
+					Description: "Compute nodes",
+					Template:    "#cloud-config\npackages:\n  - git\n",
+				},
+			},
+		},
+	}
+
+	// Create handler
+	handler := handlers.MetaDataHandler(smd, store)
+
+	// Create test request
+	req := httptest.NewRequest("GET", "/meta-data", nil)
+	req.RemoteAddr = "10.0.0.100:12345"
+	w := httptest.NewRecorder()
+
+	// Call handler
+	handler(w, req)
+
+	// Check response
+	resp := w.Result()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("Expected status 200, got %d", resp.StatusCode)
+	}
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("Failed to read response body: %v", err)
+	}
+
+	// Parse response as YAML
+	var metadata handlers.MetaData
+	if err := yaml.Unmarshal(body, &metadata); err != nil {
+		t.Fatalf("Failed to unmarshal metadata: %v", err)
+	}
+
+	// Verify instance labels
+	if metadata.InstanceData.V1.VendorData.Instance.Labels == nil {
+		t.Fatal("Expected instance labels to be set")
+	}
+
+	labels := metadata.InstanceData.V1.VendorData.Instance.Labels
+	if labels["app"] != "my-app" {
+		t.Errorf("Expected label 'app=my-app', got '%s'", labels["app"])
+	}
+	if labels["env"] != "production" {
+		t.Errorf("Expected label 'env=production', got '%s'", labels["env"])
+	}
+	if labels["version"] != "1.2.3" {
+		t.Errorf("Expected label 'version=1.2.3', got '%s'", labels["version"])
+	}
+
+	// Verify instance annotations
+	if metadata.InstanceData.V1.VendorData.Instance.Annotations == nil {
+		t.Fatal("Expected instance annotations to be set")
+	}
+
+	annotations := metadata.InstanceData.V1.VendorData.Instance.Annotations
+	if annotations["description"] != "Production compute node" {
+		t.Errorf("Expected annotation 'description=Production compute node', got '%s'", annotations["description"])
+	}
+	if annotations["owner"] != "platform-team" {
+		t.Errorf("Expected annotation 'owner=platform-team', got '%s'", annotations["owner"])
+	}
+	if annotations["cost-center"] != "engineering" {
+		t.Errorf("Expected annotation 'cost-center=engineering', got '%s'", annotations["cost-center"])
+	}
+}
+
+// TestMetaDataHandler_WithEmptyInstanceMetadata verifies that empty labels/annotations
+// are omitted from YAML output due to omitempty behavior
+func TestMetaDataHandler_WithEmptyInstanceMetadata(t *testing.T) {
+	// Setup mock SMD client
+	smd := smdclient.NewMockSMDClient()
+	smd.AddComponent(&smdclient.Component{
+		ID:   "x1000c0s0b0n0",
+		NID:  1000,
+		Role: "compute",
+		IP:   "10.0.0.100",
+	})
+
+	// Setup mock store with empty metadata
+	store := &mockStore{
+		clusterDefaults: &handlers.ClusterDefaults{
+			ClusterName: "testcluster",
+			ShortName:   "tc",
+			NidLength:   4,
+		},
+		instanceInfo: map[string]*handlers.InstanceInfo{
+			"x1000c0s0b0n0": {
+				Metadata: fabrica.Metadata{
+					Labels:      map[string]string{},
+					Annotations: map[string]string{},
+				},
+			},
+		},
+		groupData: map[string]*group.Group{},
+	}
+
+	handler := handlers.MetaDataHandler(smd, store)
+	req := httptest.NewRequest("GET", "/meta-data", nil)
+	req.RemoteAddr = "10.0.0.100:12345"
+	w := httptest.NewRecorder()
+
+	handler(w, req)
+
+	resp := w.Result()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("Expected status 200, got %d", resp.StatusCode)
+	}
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("Failed to read response body: %v", err)
+	}
+
+	// Verify the response is valid YAML and parses correctly
+	var metadata handlers.MetaData
+	if err := yaml.Unmarshal(body, &metadata); err != nil {
+		t.Fatalf("Failed to unmarshal metadata: %v", err)
+	}
+
+	if metadata.InstanceID != "x1000c0s0b0n0" {
+		t.Errorf("Expected instance ID 'x1000c0s0b0n0', got '%s'", metadata.InstanceID)
+	}
+
+	// Assert that empty maps are omitted from YAML output (omitempty behavior)
+	// yaml.v3's isZero recurses into structs, so the instance key should not appear
+	// when both Labels and Annotations are empty maps
+	responseBody := string(body)
+	if strings.Contains(responseBody, "instance:") {
+		t.Error("Expected 'instance:' key to be omitted from YAML when labels and annotations are empty")
 	}
 }
 
