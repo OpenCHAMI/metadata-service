@@ -160,9 +160,10 @@ func splitTemplateArguments(args string) []string {
 	for i := 0; i < len(args); i++ {
 		c := args[i]
 		if quote != 0 {
-			if c == '\\' {
+			switch c {
+			case '\\':
 				i++
-			} else if c == quote {
+			case quote:
 				quote = 0
 			}
 			continue
