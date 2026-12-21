@@ -71,6 +71,7 @@ type InstanceData struct {
 		PublicKeys       []string   `json:"public-keys,omitempty" yaml:"public_keys,omitempty"`
 		VendorData       VendorData `json:"vendor-data,omitempty" yaml:"vendor_data,omitempty"`
 	} `json:"v1" yaml:"v1"`
+	// NoCloud consumes YAML. The alias is part of that payload only.
 	VendorData VendorData `json:"-" yaml:"vendor_data,omitempty"`
 }
 
@@ -256,8 +257,8 @@ func generateMetaData(smd smdclient.SMDClient, component *smdclient.Component, g
 		instanceData.V1.VendorData.Interfaces = buildInterfacesArray(nics, ifaces)
 	}
 
-	// Publish the NoCloud vendor data at instance_data.vendor_data as well as
-	// the existing versioned path.
+	// A deployed NoCloud template uses instance_data.vendor_data. Keep the
+	// equivalent versioned path for existing templates.
 	instanceData.VendorData = instanceData.V1.VendorData
 	metadata.InstanceData = instanceData
 	return metadata

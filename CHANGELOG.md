@@ -15,6 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Accept cloud-init templates that use loop locals, inline `set` assignments,
+  `with` bindings, macro parameters, top-level `v1` fields, or dotted paths
+  to the submitted group's metadata. Vendor data is available under
+  `ds.meta_data.instance_data.vendor_data` as well as the versioned path.
+  ([#86](https://github.com/OpenCHAMI/metadata-service/issues/86),
+  [#109](https://github.com/OpenCHAMI/metadata-service/issues/109))
 - Fixed the container image build failing with goreleaser 2.20 and later by
   building `linux/amd64` binaries for both the `v1` baseline and `v3`. The
   container image publishes `v1` as `linux/amd64` and `v3` as

@@ -68,6 +68,7 @@ write_files:
 `
 
 func TestGroupTemplateValidationHTTP(t *testing.T) {
+	const jinja = "## template: jinja\n#cloud-config\n"
 	// Issue #86 uses ip_info inside an iface loop without binding ip_info.
 	// A loop over that interface's IP addresses supplies the missing binding.
 	boundNetworkTemplate := strings.Replace(reportedNetworkTemplate,
@@ -77,6 +78,7 @@ func TestGroupTemplateValidationHTTP(t *testing.T) {
 	reportedMetadata := map[string]string{"cluster": "cardinal", "ip_info": "", "ip_info.ip": ""}
 	tests := []struct {
 		name     string
+		group    string
 		template string
 		metadata map[string]string
 		status   int
@@ -122,9 +124,58 @@ func TestGroupTemplateValidationHTTP(t *testing.T) {
 			status:   http.StatusCreated,
 			required: []string{"ds", "ds.interfaces"},
 		},
+		{
+			name:     "cloud-init hostname",
+			template: jinja + "hostname: {{ v1.local_hostname }}\n",
+			status:   http.StatusCreated,
+			required: []string{"v1", "v1.local_hostname"},
+		},
+		{
+			name:     "cloud-init platform and machine",
+			template: jinja + "platform: {{ v1.platform }}/{{ v1.machine }}\n",
+			status:   http.StatusCreated,
+			required: []string{"v1", "v1.machine", "v1.platform"},
+		},
+		{
+			name:     "set binding",
+			template: jinja + "{% set h = ds.meta_data.hostname %}hostname: {{ h }}\n",
+			status:   http.StatusCreated,
+			required: []string{"ds", "ds.meta_data.hostname"},
+		},
+		{
+			name:     "with binding",
+			template: jinja + "{% with h = ds.meta_data.hostname %}hostname: {{ h }}{% endwith %}\n",
+			status:   http.StatusCreated,
+			required: []string{"ds", "ds.meta_data.hostname"},
+		},
+		{
+			name:     "macro parameter",
+			template: jinja + "{% macro m(a) %}{{ a }}{% endmacro %}value: {{ m('x') }}\n",
+			status:   http.StatusCreated,
+		},
+		{
+			name:     "own group metadata",
+			group:    "compute",
+			template: jinja + "color: {{ ds.meta_data.instance_data.v1.vendor_data.groups.compute.color }}\n",
+			metadata: map[string]string{"color": "blue"},
+			status:   http.StatusCreated,
+			required: []string{"ds", "ds.meta_data.instance_data.v1.vendor_data.groups.compute.color"},
+		},
+		{
+			name:     "unknown key in own group metadata",
+			group:    "compute",
+			template: jinja + "color: {{ ds.meta_data.instance_data.vendor_data.groups.compute.colour }}\n",
+			metadata: map[string]string{"color": "blue"},
+			status:   http.StatusBadRequest,
+			missing:  "ds.meta_data.instance_data.vendor_data.groups.compute.colour",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			groupName := tt.group
+			if groupName == "" {
+				groupName = "cardinal-compute"
+			}
 			// Given a real resource router, isolated file storage and a known node.
 			initTestStorageBackend(t)
 			if err := registerResourcePrefixesSafely(); err != nil {
@@ -132,7 +183,7 @@ func TestGroupTemplateValidationHTTP(t *testing.T) {
 			}
 			saveClusterDefaultsFixture(t, "clusterdefaults-test", "test", "http://example.com", time.Now())
 			smd := smdclient.NewMockSMDClient()
-			smd.AddGroupMembership("x1000c0s0b0n0", []string{"cardinal-compute"})
+			smd.AddGroupMembership("x1000c0s0b0n0", []string{groupName})
 			router := chi.NewRouter()
 			RegisterGeneratedRoutes(router)
 			RegisterCloudInitRoutes(router, smd, NewStorageAdapter())
@@ -144,7 +195,7 @@ func TestGroupTemplateValidationHTTP(t *testing.T) {
 			}
 			smd.AddComponent(&smdclient.Component{ID: "x1000c0s0b0n0", IP: peerIP, NID: 1})
 			group := v1.Group{
-				Metadata: fabrica.Metadata{Name: "cardinal-compute"},
+				Metadata: fabrica.Metadata{Name: groupName},
 				Spec:     v1.GroupSpec{Template: tt.template, MetaData: tt.metadata, OSVersion: "rhel-9"},
 			}
 			payload, err := json.Marshal(group)
@@ -190,7 +241,7 @@ func TestGroupTemplateValidationHTTP(t *testing.T) {
 				t.Fatalf("unexpected validation status: %+v", created.Status)
 			}
 
-			get, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+"/cardinal-compute.yaml", nil)
+			get, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+"/"+groupName+".yaml", nil)
 			if err != nil {
 				t.Fatal(err)
 			}

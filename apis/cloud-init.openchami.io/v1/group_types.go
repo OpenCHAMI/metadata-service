@@ -102,7 +102,21 @@ func hasTemplateVariableData(metadata map[string]interface{}, variable string) b
 
 // sampleMetadata returns example metadata for validation.
 // Returns a cloud-init datasource-compliant structure wrapped in 'ds' key.
-func sampleMetadata() map[string]any {
+func sampleMetadata(groupName string, spec GroupSpec) map[string]any {
+	groups := map[string]any{
+		"rack1": map[string]any{
+			"description":      "Rack 1",
+			"syslog_forwarder": "syslog.rack1.local",
+		},
+	}
+	if groupName != "" {
+		group := map[string]any{"description": spec.Description}
+		for key, value := range spec.MetaData {
+			group[key] = value
+		}
+		groups[groupName] = group
+	}
+
 	vendordata := map[string]any{
 		"version":             "1.0",
 		"cloud_init_base_url": "http://cloud-init.local",
@@ -110,12 +124,7 @@ func sampleMetadata() map[string]any {
 		"nid":                 int64(1000),
 		"role":                "compute",
 		"mac":                 "00:11:22:33:44:55",
-		"groups": map[string]any{
-			"rack1": map[string]any{
-				"description":      "Rack 1",
-				"syslog_forwarder": "syslog.rack1.local",
-			},
-		},
+		"groups":              groups,
 		"interfaces": []map[string]any{{
 			"name":        "eth0",
 			"mac":         "00:11:22:33:44:55",
@@ -196,9 +205,13 @@ func (r *Group) Validate(ctx context.Context) error { //nolint: revive
 
 	vars := extractTemplateVariables(r.Spec.Template)
 	r.Status.RequiredVariables = vars
-	merged := MergeMetadata(sampleMetadata(), r.Spec.MetaData)
+	merged := MergeMetadata(sampleMetadata(r.Metadata.Name, r.Spec), r.Spec.MetaData)
 	missing := []string{}
 	for _, v := range vars {
+		// Cloud-init supplies the standardized v1 namespace on the node.
+		if v == "v1" || strings.HasPrefix(v, "v1.") {
+			continue
+		}
 		if !hasTemplateVariableData(merged, v) {
 			missing = append(missing, v)
 		}

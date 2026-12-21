@@ -170,7 +170,8 @@ Current behavior
 
 ## Template Variables
 
-Group templates access runtime data through the `ds` (datasource) namespace, following cloud-init conventions. All template variables are prefixed with `ds.` to access the datasource context.
+Cloud-init supplies standardized instance data under `v1` and exposes the
+NoCloud metadata document under `ds.meta_data`.
 
 ### Available Template Variables
 
@@ -178,21 +179,21 @@ Start the file with `## template: jinja` so cloud-init renders it. Use the
 `ds` prefix to access NoCloud datasource fields.
 
 **Identity & Networking:**
-- `{{ ds.hostname }}` - Generated hostname (e.g., `tc1000`)
-- `{{ ds.local_hostname }}` - Local hostname alias
-- `{{ ds.instance_id }}` - Component XName (e.g., `x1000c0s0b0n0`)
-- `{{ ds.nid }}` - Numeric node ID (e.g., `1000`)
-- `{{ ds.role }}` - Node role from SMD (e.g., `compute`)
-- `{{ ds.mac }}` - Primary MAC address
-- `{{ ds.ip }}` - Primary IP address
+- `{{ v1.local_hostname }}` - Node hostname
+- `{{ v1.instance_id }}` - Instance ID
+- `{{ v1.platform }}` and `{{ v1.machine }}` - Datasource platform and node architecture
+- `{{ ds.meta_data.instance_data.vendor_data.nid }}` - Numeric node ID
+- `{{ ds.meta_data.instance_data.vendor_data.role }}` - Node role from SMD
+- `{{ ds.meta_data.instance_data.vendor_data.mac }}` - Primary MAC address
+- `{{ ds.meta_data.instance_data.v1.local_ipv4 }}` - Primary IPv4 address
 - `{{ ds.meta_data.instance_data.vendor_data.interfaces }}` - List of network interfaces with MAC/IP/network
 
 **Cluster Configuration:**
-- `{{ ds.cluster_name }}` - Full cluster name (e.g., `production`)
-- `{{ ds.base_url }}` - Cloud-init server URL
-- `{{ ds.cloud_provider }}` - Provider name (typically `OpenCHAMI`)
-- `{{ ds.region }}` - Cluster region
-- `{{ ds.availability_zone }}` - Availability zone
+- `{{ ds.meta_data.instance_data.vendor_data.cluster_name }}` - Cluster name
+- `{{ ds.meta_data.instance_data.vendor_data.cloud_init_base_url }}` - Cloud-init server URL
+- `{{ ds.meta_data.instance_data.v1.cloud_provider }}` - Provider name
+- `{{ ds.meta_data.instance_data.v1.region }}` - Cluster region
+- `{{ ds.meta_data.instance_data.v1.availability_zone }}` - Availability zone
 
 **SSH Keys:**
 Arrays require a for loop in templates:
@@ -208,19 +209,28 @@ users:
 - `{{ ds.meta_data.instance_data.vendor_data }}` - Vendor-specific data including group metadata
 
 **Custom Variables:**
-Access custom keys from `Group.Spec.MetaData` directly by name:
+Find custom keys from `Group.spec.metaData` under
+`ds.meta_data.instance_data.vendor_data.groups`. Use brackets for group names
+or keys containing punctuation.
 ```yaml
-# If Group.Spec.MetaData = {"scheduler": "slurm"}
-scheduler: {{ scheduler }}
+## template: jinja
+#cloud-config
+write_files:
+  - path: /etc/node-scheduler
+    content: "{{ ds.meta_data.instance_data.vendor_data.groups.compute.scheduler }}"
 ```
+
+This example uses a group named `compute` with `spec.metaData.scheduler` set.
+Upload validation uses sample data and the submitted group's metadata.
+Use `cloud-init query` on a booted node to inspect the actual context.
 
 ### Example Template
 
 ```yaml
 ## template: jinja
 #cloud-config
-hostname: {{ ds.hostname }}
-fqdn: {{ ds.hostname }}.{{ ds.cluster_name }}.local
+hostname: {{ v1.local_hostname }}
+fqdn: {{ v1.local_hostname }}.{{ ds.meta_data.instance_data.vendor_data.cluster_name }}.local
 
 users:
   - name: root
@@ -230,12 +240,12 @@ users:
 write_files:
   - path: /etc/node-info
     content: |
-      NODE_ID={{ ds.instance_id }}
-      NODE_NID={{ ds.nid }}
-      NODE_ROLE={{ ds.role }}
-      CLUSTER={{ ds.cluster_name }}
-      PRIMARY_IP={{ ds.ip }}
-      PRIMARY_MAC={{ ds.mac }}
+      NODE_ID={{ v1.instance_id }}
+      NODE_NID={{ ds.meta_data.instance_data.vendor_data.nid }}
+      NODE_ROLE={{ ds.meta_data.instance_data.vendor_data.role }}
+      CLUSTER={{ ds.meta_data.instance_data.vendor_data.cluster_name }}
+      PRIMARY_IP={{ ds.meta_data.instance_data.v1.local_ipv4 }}
+      PRIMARY_MAC={{ ds.meta_data.instance_data.vendor_data.mac }}
 ```
 
 ### Example Response

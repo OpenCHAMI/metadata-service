@@ -210,59 +210,38 @@ Not in production. SMD is the source of truth for node identity and group member
 
 ### What templating language is used?
 
-Templates are rendered by the cloud-init *client* (not this server), and follow Jinja style. For further details, see [cloud-init's](https://docs.cloud-init.io/en/latest/explanation/format/jinja.html) and [Jinja's](https://jinja.palletsprojects.com/en/stable/templates/) documentation.
+The cloud-init client renders Jinja templates. See the [cloud-init](https://docs.cloud-init.io/en/latest/explanation/instancedata.html) and [Jinja](https://jinja.palletsprojects.com/en/stable/templates/) documentation.
 
 **Example:**
 ```yaml
 ## template: jinja
 #cloud-config
-hostname: {{ hostname }}
+hostname: {{ v1.local_hostname }}
 write_files:
   - path: /etc/config
     content: |
-      NID={{ nid }}
-      ROLE={{ role }}
-      {% if scheduler %}
-      SCHEDULER={{ scheduler }}
-      {% endif %}
+      NID={{ ds.meta_data.instance_data.vendor_data.nid }}
+      ROLE={{ ds.meta_data.instance_data.vendor_data.role }}
 ```
 
 ### What variables are available in templates?
 
-**Flat keys:**
-- `hostname`, `local_hostname`, `instance_id`
-- `cluster_name`, `cloud_provider`, `region`
-- `nid`, `role`, `mac`, `ip`
-- `public_keys` (array of SSH public keys)
-
-**Nested objects:**
+- `v1` contains standardized cloud-init fields such as `local_hostname`,
+  `instance_id`, `platform` and `machine`.
 - `ds.meta_data` is the NoCloud metadata document.
 - `ds.meta_data.instance_data.vendor_data` contains vendor data, including the
   `interfaces` array when the node has interface data.
-- Custom keys from `Group.Spec.MetaData`
+- Custom keys from `Group.spec.metaData` appear under
+  `ds.meta_data.instance_data.vendor_data.groups`, keyed by group name.
 
 See [Cloud-Init Template Variables](../CLOUDINIT.md#template-variables) for more examples.
 
 ### How do I debug template rendering?
 
-1. **Enable debug logging:**
-   ```bash
-   export LOG_LEVEL=debug
-   ./bin/metadata-service-server serve
-   ```
+1. Run `cloud-init query ds.meta_data.instance_data.vendor_data` on the node to
+   inspect the vendor data and check the cloud-init log for rendering errors.
 
-2. **Check logs for template context:**
-   ```
-   level=debug msg="building template context" hostname="tc1000" nid=1000
-   ```
-
-3. **Test template validation:**
-   ```bash
-   # Create group with invalid template
-   # Server will reject with validation error
-   ```
-
-4. **Fetch the stored template (rendering happens on the client):**
+2. **Fetch the stored Jinja source through a trusted loopback proxy:**
    ```bash
    curl -H "X-Forwarded-For: 10.252.0.26" http://localhost:8888/compute.yaml
    ```
@@ -275,9 +254,9 @@ Yes, and this is actually a feature of the cloud-init *client*. The Jinja templa
 
 **Conditionals:**
 ```yaml
-{% if ds.meta_data.instance_data.vendor_data.role == "Compute" %}
+{% if ds.meta_data.instance_data.vendor_data.role == "compute" %}
 scheduler: slurm
-{% elif ds.meta_data.instance_data.vendor_data.role == "Storage" %}
+{% elif ds.meta_data.instance_data.vendor_data.role == "storage" %}
 filesystem: lustre
 {% else %}
 type: other
@@ -296,8 +275,8 @@ interfaces:
 
 **Filters:**
 ```yaml
-hostname: {{ ds.meta_data.instance_data.v1.hostname|upper }}
-nid: {{ nid|default:"0000" }}
+hostname: {{ v1.local_hostname | upper }}
+nid: {{ ds.meta_data.instance_data.vendor_data.nid | default("0000") }}
 ```
 
 [And more!](https://jinja.palletsprojects.com/en/stable/templates/)
@@ -317,6 +296,9 @@ supported by these checks. A loop's
 iterable is checked before its target is bound; references before/after the loop
 or in its `else` branch still need an outer binding or supplied metadata.
 An `if`/`else` inside the loop does not end the loop's scope.
+The checks also recognize inline `set` assignments, `with` bindings, and macro
+parameters. Values in the top-level `v1` namespace are resolved by cloud-init
+on the node.
 
 The service stores and serves the template unchanged for client-side rendering.
 Include `## template: jinja` before `#cloud-config` in a client-rendered template.
