@@ -152,7 +152,7 @@ func TestRunServerFailsWhenReconciliationRuntimeInitFails(t *testing.T) {
 	config.Host = "127.0.0.1"
 	config.Port = 0
 
-	err := runServer(nil, nil)
+	err := serveHTTP(context.Background(), inboundSecurityConfig{InsecureDevelopment: true})
 	if err == nil {
 		t.Fatal("expected runServer to fail")
 	}
