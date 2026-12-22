@@ -143,7 +143,17 @@ http://127.0.0.1:8888/green.yaml
 
 ### `/network-config`
 
-Returns cloud-init network-config v1 YAML derived from SMD Ethernet data.
+The endpoint returns an empty response by default so cloud-init can use its
+usual network configuration. Interface metadata is still available to templates
+through `/meta-data`.
+
+Sites that rely on metadata-service for network provisioning can set
+`enable_network_config: true` in the server configuration, set
+`METADATA_SERVICE_ENABLE_NETWORK_CONFIG=true`, or pass
+`--enable-network-config` to serve cloud-init network-config v1 YAML derived from
+SMD Ethernet data. Verify that the SMD NIC records match the interfaces on
+booting nodes before enabling it. An absent NIC listed in the generated
+configuration can prevent cloud-init from applying group configuration.
 
 Current behavior
 - Emits one `physical` config item per discovered interface

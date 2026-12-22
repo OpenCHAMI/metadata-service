@@ -236,7 +236,7 @@ func TestCloudInitRoutesFollowVendorDataIncludes(t *testing.T) {
 
 	router := chi.NewRouter()
 	router.Route("/seed", func(r chi.Router) {
-		RegisterCloudInitRoutes(r, smd, NewStorageAdapter())
+		RegisterCloudInitRoutes(r, smd, NewStorageAdapter(), false)
 	})
 	get := func(target string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodGet, target, nil)
@@ -259,5 +259,52 @@ func TestCloudInitRoutesFollowVendorDataIncludes(t *testing.T) {
 	}
 	if response := get(baseURL + "/rack1.row2"); response.Code != http.StatusNotFound {
 		t.Errorf("non-YAML route returned %d, want 404", response.Code)
+	}
+}
+
+func TestCloudInitRoutesNetworkConfigOptIn(t *testing.T) {
+	const (
+		node    = "x1000c0s0b0n0"
+		address = "192.0.2.10"
+		mac     = "02:00:00:00:00:10"
+	)
+	smd := smdclient.NewMockSMDClient()
+	smd.AddComponent(&smdclient.Component{ID: node, IP: address})
+	smd.AddEthernetNICInfo(node, []smdclient.EthernetNIC{{MACAddress: mac, InterfaceEnabled: true}})
+	smd.AddEthernetInterfaces(node, []smdclient.EthernetInterface{{
+		MACAddress: mac, IPAddresses: []smdclient.IPMapping{{IPAddress: address}},
+	}})
+
+	for _, tc := range []struct {
+		name    string
+		enabled bool
+	}{
+		{name: "disabled by default"},
+		{name: "enabled explicitly", enabled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			router := chi.NewRouter()
+			RegisterCloudInitRoutes(router, smd, NewStorageAdapter(), tc.enabled)
+			req := httptest.NewRequest(http.MethodGet, "/network-config", nil)
+			req.RemoteAddr = address + ":12345"
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, req)
+
+			if response.Code != http.StatusOK {
+				t.Fatalf("network-config returned %d: %s", response.Code, response.Body)
+			}
+			if !tc.enabled && response.Body.Len() != 0 {
+				t.Fatalf("disabled network-config returned %q", response.Body)
+			}
+			if tc.enabled && !strings.Contains(response.Body.String(), mac) {
+				t.Fatalf("enabled network-config omitted the NIC: %q", response.Body)
+			}
+		})
+	}
+}
+
+func TestNetworkConfigFlagDefaultsToDisabled(t *testing.T) {
+	if flag := serveCmd.Flags().Lookup("enable-network-config"); flag == nil || flag.DefValue != "false" {
+		t.Fatalf("expected --enable-network-config to default to false, got %v", flag)
 	}
 }

@@ -233,3 +233,8 @@ smd_sync_interval: 60
 # =============================================================================
 # End of example configuration.
 # =============================================================================
+
+# Serve SMD-derived NoCloud network configuration only on sites that opt in.
+# Flag:    --enable-network-config
+# Env var: METADATA_SERVICE_ENABLE_NETWORK_CONFIG
+enable_network_config: false

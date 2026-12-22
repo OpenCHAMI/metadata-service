@@ -91,7 +91,7 @@ func TestRouterSeparatesTrustedProxyIdentityFromWireGuardPeers(t *testing.T) {
 				if wireGuardOnly {
 					r.Use(wireGuardOnlyMiddleware(controller))
 				}
-				RegisterCloudInitRoutes(r, smd, NewStorageAdapter())
+				RegisterCloudInitRoutes(r, smd, NewStorageAdapter(), false)
 				registerWireGuardRoutes(r, nil, smd)
 				return nil
 			})
