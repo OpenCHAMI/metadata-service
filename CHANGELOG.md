@@ -15,6 +15,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Fixed the WireGuard address allocator handing out only the 256 addresses
+  of the server's last octet in a wider pool, then looping forever while
+  holding its lock, which hung every later `/wg-init`. It now walks the whole
+  prefix and returns an error when the pool is full
+  ([#111](https://github.com/OpenCHAMI/metadata-service/issues/111))
+- Fixed WireGuard peer changes rewriting the whole state file while holding
+  the peer lock, which made adding peers quadratic. State is now written in
+  the background, outside the lock, and a peer removed after phone-home
+  returns its address to the pool
+  ([#121](https://github.com/OpenCHAMI/metadata-service/issues/121))
+- Fixed `/phone-home` removing the node's WireGuard peer before its reply had
+  gone back through that peer's tunnel, so the node never received the 200.
+  The peer is now removed 10 seconds after the reply
+  ([#122](https://github.com/OpenCHAMI/metadata-service/issues/122))
+
 - Fixed the container image build failing with goreleaser 2.20 and later by
   building `linux/amd64` binaries for both the `v1` baseline and `v3`. The
   container image publishes `v1` as `linux/amd64` and `v3` as
