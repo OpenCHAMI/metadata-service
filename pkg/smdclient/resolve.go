@@ -12,6 +12,9 @@ import (
 // ErrAmbiguousIPOwner reports that multiple components claim a management IP.
 var ErrAmbiguousIPOwner = errors.New("ambiguous IP owner")
 
+// ErrComponentNotFound means SMD answered successfully but no component owns the address.
+var ErrComponentNotFound = errors.New("no component found")
+
 // addIPOwner records conflicting claims as a present key with an empty owner.
 // Further claims cannot make that address unique again within the same index.
 func addIPOwner(owners map[string]string, ip, id string) {
@@ -33,19 +36,16 @@ func ResolveComponentID(client SMDClient, ip string) (string, error) {
 	}
 
 	if resolver, ok := client.(ComponentResolver); ok {
-		id, err := resolver.ResolveComponentID(ip)
-		if errors.Is(err, ErrAmbiguousIPOwner) || (err == nil && id != "") {
-			return id, err
-		}
+		return resolver.ResolveComponentID(ip)
 	}
 
 	if id, err := client.IDfromWGIP(ip); err == nil && id != "" {
 		return id, nil
 	}
 
-	if id, err := client.IDfromIP(ip); errors.Is(err, ErrAmbiguousIPOwner) || (err == nil && id != "") {
-		return id, err
+	id, err := client.IDfromIP(ip)
+	if err == nil && id == "" {
+		err = fmt.Errorf("%w for IP %s", ErrComponentNotFound, ip)
 	}
-
-	return "", fmt.Errorf("no component found for IP %s", ip)
+	return id, err
 }
