@@ -6,12 +6,12 @@ SPDX-License-Identifier: MIT
 
 # OpenCHAMI Metadata Service
 
-The OpenCHAMI metadata service provides NoCloud-compatible cloud-init endpoints for HPC nodes and a generated resource API for the data those endpoints render. It is built on Fabrica, stores resources on disk, integrates with SMD for node identity and group membership, and can use a built-in mock SMD client for local development when `--mock-smd` is set.
+The OpenCHAMI metadata service provides NoCloud-compatible cloud-init endpoints for HPC nodes and a generated resource API for the data those endpoints serve. It is built on Fabrica, stores resources on disk, integrates with SMD for node identity and group membership, and can use a built-in mock SMD client for local development when `--mock-smd` is set.
 
 Key capabilities
 - NoCloud-style endpoints: `/meta-data`, `/user-data`, `/vendor-data`, `/network-config`, and `/{group}.yaml`
 - Generated resource APIs and client commands for `clusterdefaults`, `group`, `instanceinfo`, and `wireguardpeer`
-- Server-side template validation for group cloud-config templates using Pongo2 plus YAML validation
+- Group template variable checks when creating or updating group resources
 - OpenAPI output at `/openapi.json` and Swagger UI at `/docs`
 - Phone-home reports at `/phone-home/{id}`, with or without WireGuard; JSON CloudEvent notifications for receipts and tunnel shutdown outcomes
 - Optional userspace WireGuard bootstrap at `/wg-init`
@@ -25,7 +25,7 @@ Flags used below can also be set in a config file (`--config`, default `/etc/met
 1. Start the server with the built-in mock SMD data:
 
 	 ```bash
-	 go run ./cmd/server serve --host 127.0.0.1 --port 8888 --mock-smd --insecure-development --trusted-proxy-cidrs 127.0.0.1/32
+	 go run ./cmd/server serve --host 127.0.0.1 --port 8888 --mock-smd --insecure-development --trusted-proxy-cidrs 127.0.0.1/32 --data-dir ./data
 	 ```
 
 2. Verify the service endpoints that work without any stored resources:
@@ -47,7 +47,7 @@ Flags used below can also be set in a config file (`--config`, default `/etc/met
 		 },
 		 "spec": {
 			 "description": "Local demo cluster defaults",
-			 "base_url": "http://localhost:8888",
+			 "base_url": "http://127.0.0.1:8888",
 			 "cloud_provider": "OpenCHAMI",
 			 "region": "lab",
 			 "availability_zone": "lab-a",
@@ -60,7 +60,7 @@ Flags used below can also be set in a config file (`--config`, default `/etc/met
 		 }
 	 }
 	 EOF
-	 go run ./cmd/client/main.go --server http://localhost:8888 clusterdefaults create --spec "$(cat /tmp/clusterdefaults.json)"
+	 go run ./cmd/client --server http://127.0.0.1:8888 clusterdefaults create --spec "$(cat /tmp/clusterdefaults.json)"
 
 	 cat > /tmp/compute-group.json <<'EOF'
 	 {
@@ -69,14 +69,14 @@ Flags used below can also be set in a config file (`--config`, default `/etc/met
 		 },
 		 "spec": {
 			 "description": "Compute nodes",
-			 "template": "#cloud-config\nhostname: {{ hostname }}\nwrite_files:\n  - path: /etc/node-role\n    content: |\n      ROLE={{ role }}\n      NID={{ nid }}\n      IP={{ ip }}\n",
+			 "template": "## template: jinja\n#cloud-config\nhostname: {{ ds.meta_data.instance_data.v1.hostname }}\nwrite_files:\n  - path: /etc/node-role\n    content: |\n      ROLE={{ ds.meta_data.instance_data.v1.vendor_data.role }}\n      NID={{ ds.meta_data.instance_data.v1.vendor_data.nid }}\n      IP={{ ds.meta_data.instance_data.v1.local_ipv4 }}\n",
 			 "metaData": {
 				 "scheduler": "slurm"
 			 }
 		 }
 	 }
 	 EOF
-	 go run ./cmd/client/main.go --server http://localhost:8888 group create --spec "$(cat /tmp/compute-group.json)"
+	 go run ./cmd/client --server http://127.0.0.1:8888 group create --spec "$(cat /tmp/compute-group.json)"
 
 	 cat > /tmp/green-group.json <<'EOF'
 	 {
@@ -85,17 +85,17 @@ Flags used below can also be set in a config file (`--config`, default `/etc/met
 		 },
 		 "spec": {
 			 "description": "Green nodes",
-			 "template": "#cloud-config\nwrite_files:\n  - path: /etc/node-color\n    content: |\n      COLOR={{ color }}\n",
+			 "template": "## template: jinja\n#cloud-config\nwrite_files:\n  - path: /etc/node-color\n    content: |\n      COLOR={{ ds.meta_data.instance_data.v1.vendor_data.groups['green']['color'] }}\n",
 			 "metaData": {
 				 "color": "green"
 			 }
 		 }
 	 }
 	 EOF
-	 go run ./cmd/client/main.go --server http://localhost:8888 group create --spec "$(cat /tmp/green-group.json)"
+	 go run ./cmd/client --server http://127.0.0.1:8888 group create --spec "$(cat /tmp/green-group.json)"
 	 ```
 
-4. With those resources in place, test the rendered cloud-init flows for the first mock node:
+4. With those resources in place, fetch the include list and stored templates for the first mock node:
 
 	 ```bash
 	 curl -H "X-Forwarded-For: 10.252.0.26" http://127.0.0.1:8888/vendor-data
@@ -128,13 +128,7 @@ Generated resource APIs
 
 ## Template Context
 
-Group templates are stored as plain text and rendered with these runtime values:
-- Flat keys such as `hostname`, `local_hostname`, `instance_id`, `cluster_name`, `cloud_provider`, `region`, `nid`, `role`, `mac`, `ip`, `interfaces`, and `public_keys`
-- Nested `vendor_data` matching the `/meta-data` payload
-- Nested `meta_data` containing the full cloud-init metadata document
-- Custom keys from `Group.Spec.MetaData`
-
-The server validates templates at create and update time. A template must render successfully against sample metadata and produce valid YAML.
+Cloud-init renders group templates on the node. In a NoCloud template, `ds.meta_data.instance_data.v1.vendor_data` contains the node's SMD group names, the defaults from each matching metadata-service `Group`, and any labels or annotations set on its `InstanceInfo`. See [One group template with per-node overrides](CLOUDINIT.md#one-group-template-with-per-node-overrides) for a worked example and a way to preview both nodes before boot.
 
 ## Running With Real SMD
 

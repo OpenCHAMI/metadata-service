@@ -6,14 +6,14 @@ SPDX-License-Identifier: MIT
 
 # Cloud-Init Endpoint Reference
 
-This service implements a NoCloud-style metadata server for cloud-init. It resolves the requesting node through SMD, renders group templates from stored resources, and serves YAML responses suitable for `nocloud-net` bootstrapping.
+This service implements a NoCloud-style metadata server for cloud-init. It resolves the requesting node through SMD and serves that node’s metadata and group templates for `nocloud-net` bootstrapping.
 
 ## Quick Start
 
 1. Start the server with mock SMD enabled explicitly:
 
    ```bash
-  go run ./cmd/server serve --host 127.0.0.1 --port 8888 --mock-smd --insecure-development --trusted-proxy-cidrs 127.0.0.1/32
+  go run ./cmd/server serve --host 127.0.0.1 --port 8888 --mock-smd --insecure-development --trusted-proxy-cidrs 127.0.0.1/32 --data-dir ./data
    ```
 
 2. Query the built-in mock nodes by HMN address through `X-Forwarded-For`:
@@ -24,7 +24,7 @@ This service implements a NoCloud-style metadata server for cloud-init. It resol
    curl -H "X-Forwarded-For: 10.252.0.26" http://127.0.0.1:8888/network-config
    ```
 
-3. Create `ClusterDefaults` and `Group` resources before expecting useful `vendor-data` or `/{group}.yaml` responses. Without stored group resources, `/meta-data` still works, but group metadata and include lists will be empty.
+3. Create `ClusterDefaults` and `Group` resources before expecting useful `vendor-data` or `/{group}.yaml` responses. An SMD membership with no matching stored group still appears in `/meta-data` as an empty map. Only stored groups with a non-empty template contribute an include URL.
 
 Mock nodes available by default
 
@@ -55,19 +55,19 @@ hostname: tc1000
 cluster-name: testcluster
 instance_data:
   v1:
-    cloud-name: OpenCHAMI
-    cloud-provider: OpenCHAMI
+    cloud_name: OpenCHAMI
+    cloud_provider: OpenCHAMI
     region: lab
-    availability-zone: lab-a
-    instance-id: x1000c0s0b0n0
-    local-hostname: tc1000
+    availability_zone: lab-a
+    instance_id: x1000c0s0b0n0
+    local_hostname: tc1000
     hostname: tc1000
-    local-ipv4: 10.252.0.26
+    local_ipv4: 10.252.0.26
     public_keys:
       - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKeyExample demo@example
     vendor_data:
       version: "1.0"
-      cloud_init_base_url: http://localhost:8888
+      cloud_init_base_url: http://127.0.0.1:8888
       cluster_name: testcluster
       nid: 1000
       role: compute
@@ -167,116 +167,102 @@ config:
 
 ### `/{group}.yaml`
 
-Returns the rendered template for a group the node belongs to.
-
-Current behavior
-- Rejects requests for groups the node is not a member of
-- Renders the stored plain-text template with merged runtime metadata
-- Uses the same identity resolution path as `/meta-data`
+Returns the stored template text to members of the named SMD group. A request from a nonmember receives HTTP 404. A member can fetch this URL to inspect the template before cloud-init renders it on the node.
 
 ## Template Variables
 
-Group templates access runtime data through the `ds` (datasource) namespace, following cloud-init conventions. All template variables are prefixed with `ds.` to access the datasource context.
+For a NoCloud group template, put `## template: jinja` on the first line and `#cloud-config` on the second. Cloud-init exposes the YAML from `/meta-data` at `ds.meta_data`. The separate `/vendor-data` endpoint supplies the include URLs. [Cloud-init Jinja format](https://docs.cloud-init.io/en/latest/explanation/format/jinja.html)
 
-### Available Template Variables
+| Value | Path in a cloud-init template |
+| --- | --- |
+| Hostname, instance ID, boot IPv4 address, public keys | `ds.meta_data.instance_data.v1` fields `hostname`, `instance_id`, `local_ipv4`, `public_keys` |
+| Cloud provider, region, availability zone | `ds.meta_data.instance_data.v1` fields `cloud_provider`, `region`, `availability_zone` |
+| Cluster name, NID, role, boot MAC, network interfaces | `ds.meta_data.instance_data.v1.vendor_data` fields `cluster_name`, `nid`, `role`, `mac`, `interfaces` |
+| SMD group names | Keys of `ds.meta_data.instance_data.v1.vendor_data.groups` |
+| Group defaults | `ds.meta_data.instance_data.v1.vendor_data.groups[<group name>]` contains the matching metadata-service `Group.spec.description` and `Group.spec.metaData` entries |
+| Per-node labels and annotations | `ds.meta_data.instance_data.v1.vendor_data.instance.labels` and `.instance.annotations` come from the matching metadata-service `InstanceInfo.metadata` |
 
-Templates use Pongo2 (Jinja2-compatible) syntax. All variables are accessed via the `ds` prefix:
+Only SMD membership names are copied into the groups map. SMD group tags, descriptions, other members and partition names are omitted. Each node can read every value in its own `/meta-data`, including labels and annotations. A proposed future inventory-service integration would move ownership of group and node labels and annotations to inventory-service. The examples below use the current metadata-service resources.
 
-**Identity & Networking:**
-- `{{ ds.hostname }}` - Generated hostname (e.g., `tc1000`)
-- `{{ ds.local_hostname }}` - Local hostname alias
-- `{{ ds.instance_id }}` - Component XName (e.g., `x1000c0s0b0n0`)
-- `{{ ds.nid }}` - Numeric node ID (e.g., `1000`)
-- `{{ ds.role }}` - Node role from SMD (e.g., `compute`)
-- `{{ ds.mac }}` - Primary MAC address
-- `{{ ds.ip }}` - Primary IP address
-- `{{ ds.interfaces }}` - List of network interfaces with MAC/IP/network
+To copy the node's public keys into a cloud-config user, use the `public_keys` list from the datasource metadata.
 
-**Cluster Configuration:**
-- `{{ ds.cluster_name }}` - Full cluster name (e.g., `production`)
-- `{{ ds.base_url }}` - Cloud-init server URL
-- `{{ ds.cloud_provider }}` - Provider name (typically `OpenCHAMI`)
-- `{{ ds.region }}` - Cluster region
-- `{{ ds.availability_zone }}` - Availability zone
-
-**SSH Keys:**
-Arrays require a for loop in templates:
-```yaml
-users:
-  - name: root
-    ssh_authorized_keys:{% for key in ds.meta_data.instance_data.v1.public_keys %}
-      - {{ key }}{% endfor %}
-```
-
-**Instance Metadata (Labels & Annotations):**
-- `{{ ds.vendor_data.instance.labels }}` - Map of instance labels
-- `{{ ds.vendor_data.instance.annotations }}` - Map of instance annotations
-
-Example access:
-```yaml
-write_files:
-  - path: /etc/node-labels
-    content: |
-      APP={{ ds.vendor_data.instance.labels.app }}
-      ENV={{ ds.vendor_data.instance.labels.env }}
-```
-
-**Full Metadata Access:**
-- `{{ ds.meta_data }}` - Complete metadata document as nested YAML
-- `{{ ds.vendor_data }}` - Vendor-specific data including group metadata and instance labels/annotations
-
-**Custom Variables:**
-Access custom keys from `Group.Spec.MetaData` directly by name:
-```yaml
-# If Group.Spec.MetaData = {"scheduler": "slurm"}
-scheduler: {{ scheduler }}
-```
-
-### Example Template
-
-```yaml
+```jinja
+## template: jinja
 #cloud-config
-hostname: {{ ds.hostname }}
-fqdn: {{ ds.hostname }}.{{ ds.cluster_name }}.local
-
 users:
   - name: root
-    ssh_authorized_keys:{% for key in ds.meta_data.instance_data.v1.public_keys %}
-      - {{ key }}{% endfor %}
-
-write_files:
-  - path: /etc/node-info
-    content: |
-      NODE_ID={{ ds.instance_id }}
-      NODE_NID={{ ds.nid }}
-      NODE_ROLE={{ ds.role }}
-      CLUSTER={{ ds.cluster_name }}
-      PRIMARY_IP={{ ds.ip }}
-      PRIMARY_MAC={{ ds.mac }}
+    ssh_authorized_keys: {{ ds.meta_data.instance_data.v1.public_keys | default([]) | tojson }}
 ```
 
-### Example Response
+### One group template with per-node overrides
 
-```yaml
+Suppose a compute group mounts `/apps` over NFS. Most members use the same export and IPoIB interface name. The second mock node needs a different export and interface name. Keep both defaults on the `compute` group, then set just the exceptions on that node. The template chooses precedence separately for each key.
+
+Save this group template as `compute.yaml`. It mounts the selected export and writes the IPoIB interface name to a file for site tooling.
+
+```jinja
+## template: jinja
 #cloud-config
-hostname: tc1000
-fqdn: tc1000.production.local
-
-users:
-  - name: root
-    ssh_authorized_keys:
-      - ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAACAQC... admin@production
-      - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI... deploy@automation
-
+{% set vendor = ds.meta_data.instance_data.v1.vendor_data %}
+{% set group = vendor.groups['compute'] %}
+{% set instance = vendor.get('instance', {}) %}
+{% set annotations = instance.get('annotations', {}) %}
+{% set labels = instance.get('labels', {}) %}
+mounts:
+  - [{{ annotations.get('apps_volume', group.apps_volume) | tojson }}, "/apps", "nfs", "defaults,_netdev", "0", "0"]
 write_files:
-  - path: /etc/node-info
-    content: |
-      NODE_ID=x1000c0s0b0n0
-      NODE_NID=1000
-      NODE_ROLE=compute
-      CLUSTER=production
-      PRIMARY_IP=10.252.0.26
-      PRIMARY_MAC=b4:2e:99:be:1a:6d
+  - path: /etc/ipoib-interface
+    content: {{ labels.get('ipoib_interface', group.ipoib_interface) | tojson }}
+```
+
+With the mock server and cluster defaults from the README quick start, use the following as the `compute` group **in place of** the quick start's compute group. Run the commands from the repository root with `compute.yaml` in the current directory.
+
+```bash
+server=http://127.0.0.1:8888
+jq -n --rawfile template compute.yaml '{
+  metadata: {name: "compute"},
+  spec: {
+    template: $template,
+    metaData: {apps_volume: "nfs.example.org:/apps", ipoib_interface: "ib0"}
+  }
+}' | curl -fsS -H 'Content-Type: application/json' --data-binary @- "$server/groups"
+```
+
+Create an `InstanceInfo` only for the second mock node. Both maps take string values. Set them alongside `metadata.name` and identify the node by its SMD xname.
+
+```bash
+curl -fsS -H 'Content-Type: application/json' --data-binary @- "$server/instanceinfos" <<'JSON'
+{
+  "metadata": {
+    "name": "x1000c0s0b0n1",
+    "labels": {"ipoib_interface": "ib1"},
+    "annotations": {"apps_volume": "nfs-alt.example.org:/apps"}
+  },
+  "spec": {"instance_id": "x1000c0s0b0n1"}
+}
+JSON
+```
+
+Compare `/meta-data` for the two mock nodes. Both receive the same group template. The first uses both group defaults. A node that sets only one key uses the group default for the other.
+
+| Mock node | Export mounted at `/apps` | Contents of `/etc/ipoib-interface` |
+| --- | --- | --- |
+| `x1000c0s0b0n0` (`10.252.0.26`) | `nfs.example.org:/apps` | `ib0` |
+| `x1000c0s0b0n1` (`10.252.0.27`) | `nfs-alt.example.org:/apps` | `ib1` |
+
+```bash
+curl -fsS -H 'X-Forwarded-For: 10.252.0.26' "$server/meta-data"
+curl -fsS -H 'X-Forwarded-For: 10.252.0.27' "$server/meta-data"
+```
+
+To preview either result before booting, use a host with cloud-init and Python 3 with PyYAML. Run these commands against the mock server, substituting either address. The Python step wraps the endpoint YAML in the NoCloud instance-data structure expected by the renderer.
+
+```bash
+node_ip=10.252.0.27
+curl -fsS -H "X-Forwarded-For: $node_ip" "$server/meta-data" |
+  python3 -c 'import json, sys, yaml; json.dump({"ds": {"meta_data": yaml.safe_load(sys.stdin)}}, sys.stdout)' > instance-data.json
+curl -fsS -H "X-Forwarded-For: $node_ip" "$server/compute.yaml" > node-template.yaml
+cloud-init devel render --instance-data instance-data.json node-template.yaml
 ```
 
 ## Resource Inputs Used By The Endpoints
@@ -317,7 +303,7 @@ Relevant fields from `Group.Spec`
 - `metaData`
 - `osVersion`
 
-Group templates are stored and rendered as plain text. There is no `templateEncoding` field in the current API.
+Group templates are stored as plain text and served to group members. There is no `templateEncoding` field in the current API.
 
 ## Identity Resolution
 
