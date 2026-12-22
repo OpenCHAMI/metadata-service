@@ -7,16 +7,25 @@ package wireguard
 import (
 	"errors"
 	"net"
+	"net/netip"
 	"sync"
 )
 
-// IPAllocator manages sequential IP reservations within a CIDR.
+// ErrNoAvailableIPs is returned when every usable address in the network is
+// reserved.
+var ErrNoAvailableIPs = errors.New("no available IPs")
+
+// IPAllocator manages IP reservations within a CIDR. Usable addresses are
+// every address of the prefix except the network address and, for IPv4, the
+// broadcast address.
 type IPAllocator struct {
-	network       *net.IPNet
-	used          map[string]bool
-	mu            sync.Mutex
-	networkAddr   net.IP
-	broadcastAddr net.IP
+	network *net.IPNet
+	prefix  netip.Prefix
+	first   netip.Addr // network address + 1
+	last    netip.Addr // broadcast - 1 (IPv4) or last address (IPv6)
+	next    netip.Addr // where the next search starts
+	used    map[netip.Addr]bool
+	mu      sync.Mutex
 }
 
 // NewIPAllocator constructs an allocator for the provided CIDR.
@@ -25,51 +34,108 @@ func NewIPAllocator(cidr string) (*IPAllocator, error) {
 	if err != nil {
 		return nil, err
 	}
-	networkAddr := ipnet.IP.Mask(ipnet.Mask)
-	broadcastAddr := make(net.IP, len(networkAddr))
-	for i := range networkAddr {
-		broadcastAddr[i] = networkAddr[i] | ^ipnet.Mask[i]
+	prefix, err := netip.ParsePrefix(cidr)
+	if err != nil {
+		return nil, err
 	}
-	return &IPAllocator{
-		network:       ipnet,
-		used:          make(map[string]bool),
-		networkAddr:   networkAddr,
-		broadcastAddr: broadcastAddr,
-	}, nil
+	prefix = prefix.Masked()
+	base := prefix.Addr()
+	first := base.Next()
+	last := lastAddr(prefix)
+	if base.Is4() {
+		last = last.Prev() // the broadcast address is not usable
+	}
+	a := &IPAllocator{
+		network: ipnet,
+		prefix:  prefix,
+		first:   first,
+		last:    last,
+		next:    first,
+		used:    make(map[netip.Addr]bool),
+	}
+	return a, nil
+}
+
+// lastAddr returns the highest address in p.
+func lastAddr(p netip.Prefix) netip.Addr {
+	b := p.Addr().AsSlice()
+	bits := p.Bits()
+	for i := range b {
+		for j := 0; j < 8; j++ {
+			if i*8+j >= bits {
+				b[i] |= 0x80 >> j
+			}
+		}
+	}
+	a, _ := netip.AddrFromSlice(b)
+	return a
+}
+
+func toAddr(ip net.IP) (netip.Addr, bool) {
+	if v4 := ip.To4(); v4 != nil {
+		ip = v4
+	}
+	a, ok := netip.AddrFromSlice(ip)
+	return a.Unmap(), ok
+}
+
+// usable reports whether a is an address the allocator hands out.
+func (a *IPAllocator) usable(addr netip.Addr) bool {
+	return a.first.IsValid() && a.last.IsValid() &&
+		addr.Compare(a.first) >= 0 && addr.Compare(a.last) <= 0
 }
 
 // Reserve marks an IP as used if it is within the configured network.
 func (a *IPAllocator) Reserve(addr net.IPAddr) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if !a.network.Contains(addr.IP) {
+	ip, ok := toAddr(addr.IP)
+	if !ok || !a.prefix.Contains(ip) {
 		return errors.New("IP not in subnet")
 	}
-	a.used[addr.IP.String()] = true
+	a.used[ip] = true
 	return nil
 }
 
-// NextAvailable returns the next free IP address within the network.
+// NextAvailable returns the next free usable IP address within the network.
+// It searches from just after the last address it handed out, wraps once, and
+// returns ErrNoAvailableIPs when every usable address is reserved.
 func (a *IPAllocator) NextAvailable() (net.IPAddr, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	start := make(net.IP, len(a.networkAddr))
-	copy(start, a.networkAddr)
-	// first usable address is network+1
-	start[3]++
-	for ip := start; a.network.Contains(ip) && !ip.Equal(a.broadcastAddr); ip[3]++ {
-		if !a.used[ip.String()] {
-			a.used[ip.String()] = true
-			return net.IPAddr{IP: ip}, nil
+	if !a.usable(a.first) || a.first.Compare(a.last) > 0 {
+		return net.IPAddr{}, ErrNoAvailableIPs
+	}
+	start := a.next
+	if !a.usable(start) {
+		start = a.first
+	}
+	ip := start
+	for {
+		if !a.used[ip] {
+			a.used[ip] = true
+			a.next = ip.Next()
+			if !a.usable(a.next) {
+				a.next = a.first
+			}
+			return net.IPAddr{IP: net.IP(ip.AsSlice())}, nil
+		}
+		ip = ip.Next()
+		if !a.usable(ip) {
+			ip = a.first
+		}
+		if ip == start {
+			return net.IPAddr{}, ErrNoAvailableIPs
 		}
 	}
-	return net.IPAddr{}, errors.New("no available IPs")
 }
 
 // Release frees a previously reserved IP address.
 func (a *IPAllocator) Release(addr net.IPAddr) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	delete(a.used, addr.IP.String())
+	if ip, ok := toAddr(addr.IP); ok {
+		delete(a.used, ip)
+	}
 	return nil
 }
