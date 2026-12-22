@@ -23,6 +23,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/openchami/fabrica/pkg/events"
+	"github.com/openchami/metadata-service/pkg/handlers"
 	"github.com/spf13/viper"
 )
 
@@ -146,6 +147,14 @@ func TestProductionGeneratedRoutesAuthorization(t *testing.T) {
 		if w.Code != 200 {
 			t.Errorf("public/bootstrap %s returned %d", path, w.Code)
 		}
+	}
+}
+
+func TestRouteInventoryAcceptsNoCloudRoutes(t *testing.T) {
+	router := chi.NewRouter()
+	router.Get(handlers.GroupUserDataRoute, handlers.GroupUserDataHandler(nil, nil))
+	if err := validateRouteInventory(router); err != nil {
+		t.Fatalf("NoCloud route rejected by inbound policy: %v", err)
 	}
 }
 
