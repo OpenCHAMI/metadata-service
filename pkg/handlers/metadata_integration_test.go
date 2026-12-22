@@ -109,7 +109,7 @@ func newIntegrationServer(t *testing.T) (*httptest.Server, *smdclient.MockSMDCli
 	r.Use(trustProxies)
 	r.Get("/meta-data", handlers.MetaDataHandler(smd, store))
 	r.Get("/vendor-data", handlers.VendorDataHandler(smd, store))
-	r.Get("/{group}.yaml", handlers.GroupUserDataHandler(smd, store))
+	r.Get(handlers.GroupUserDataRoute, handlers.GroupUserDataHandler(smd, store))
 
 	srv := httptest.NewServer(r)
 	store.clusterDefaults.BaseURL = srv.URL

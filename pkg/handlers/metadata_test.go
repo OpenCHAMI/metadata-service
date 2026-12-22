@@ -598,7 +598,7 @@ fqdn: {{ ds.hostname }}.testcluster.local
 
 	// Setup router with group parameter
 	r := chi.NewRouter()
-	r.Get("/{group}.yaml", handler)
+	r.Get(handlers.GroupUserDataRoute, handler)
 
 	// Create test request
 	req := httptest.NewRequest("GET", "/compute.yaml", nil)
@@ -651,7 +651,7 @@ func TestGroupUserDataHandler_NotMember(t *testing.T) {
 
 	// Setup router with group parameter
 	r := chi.NewRouter()
-	r.Get("/{group}.yaml", handler)
+	r.Get(handlers.GroupUserDataRoute, handler)
 
 	// Create test request for group node is NOT a member of
 	req := httptest.NewRequest("GET", "/storage.yaml", nil)
@@ -1361,7 +1361,7 @@ network:
 
 	// Setup router with group parameter
 	r := chi.NewRouter()
-	r.Get("/{group}.yaml", handler)
+	r.Get(handlers.GroupUserDataRoute, handler)
 
 	// Create test request
 	req := httptest.NewRequest("GET", "/network-config.yaml", nil)
