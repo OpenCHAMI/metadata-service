@@ -147,63 +147,6 @@ func registerWireGuardRoutes(r chi.Router, controller *wireguard.Controller, smd
 
 		writeWGInitResponse(w, controller, peerUID, vpnIP)
 	})
-
-	r.Post("/phone-home/{id}", func(w http.ResponseWriter, r *http.Request) {
-		if controller == nil {
-			http.Error(w, "wireguard disabled", http.StatusServiceUnavailable)
-			return
-		}
-
-		targetID := chi.URLParam(r, "id")
-		clientIP := requestip.Peer(r).String()
-		peerUID, err := resolvePhoneHomePeerUID(r.Context(), targetID, clientIP, smd)
-		if err != nil {
-			log.Printf("Warning: unable to resolve phone-home UID for id=%q clientIP=%q: %v", targetID, clientIP, err)
-			peerUID = targetID
-		}
-
-		if peerUID != "" {
-			existing, loadErr := storage.LoadWireGuardPeer(r.Context(), peerUID)
-			if loadErr != nil && !errors.Is(loadErr, fabricaStorage.ErrNotFound) {
-				http.Error(w, fmt.Sprintf("failed to load WireGuard peer intent: %v", loadErr), http.StatusInternalServerError)
-				return
-			}
-
-			if delErr := storage.DeleteWireGuardPeer(r.Context(), peerUID); delErr != nil && !errors.Is(delErr, fabricaStorage.ErrNotFound) {
-				http.Error(w, fmt.Sprintf("failed to delete WireGuard peer intent: %v", delErr), http.StatusInternalServerError)
-				return
-			}
-
-			if existing != nil {
-				// The delete event makes the reconciler remove the device
-				// peer, and this reply goes back through that peer's tunnel.
-				// Publish it only after a grace period, so the 200 is not
-				// dropped by a tunnel removed before it was sent.
-				uid, name := existing.Metadata.UID, existing.Metadata.Name
-				deleteMetadata := map[string]interface{}{"phoneHomeID": targetID}
-				schedulePhoneHomeRemoval(func() {
-					if err := publishWireGuardPeerDeleted(context.Background(), uid, name, deleteMetadata); err != nil {
-						log.Printf("Warning: failed to publish WireGuardPeer deleted event for %s: %v", uid, err)
-					}
-				})
-			}
-		}
-
-		w.WriteHeader(http.StatusOK)
-	})
-}
-
-// phoneHomeRemovalDelay is how long a phoned-home peer stays on the device
-// after its reply, so the reply can travel back through its tunnel.
-var phoneHomeRemovalDelay = 10 * time.Second
-
-// schedulePhoneHomeRemoval runs remove after phoneHomeRemovalDelay.
-var schedulePhoneHomeRemoval = func(remove func()) {
-	time.AfterFunc(phoneHomeRemovalDelay, remove)
-}
-
-var publishWireGuardPeerDeleted = func(ctx context.Context, uid, name string, metadata map[string]interface{}) error {
-	return events.PublishResourceDeleted(ctx, "WireGuardPeer", uid, name, metadata)
 }
 
 func writeWGInitResponse(w http.ResponseWriter, controller *wireguard.Controller, peerUID, vpnIP string) {
@@ -363,7 +306,7 @@ func resolveRequesterIdentity(smd smdclient.SMDClient, clientIP string) string {
 	return clientIP
 }
 
-func resolvePhoneHomePeerUID(ctx context.Context, routeID, clientIP string, smd smdclient.SMDClient) (string, error) {
+func resolvePhoneHomePeerUID(ctx context.Context, routeID string, smd smdclient.SMDClient) (string, error) {
 	if routeID != "" {
 		if _, err := storage.LoadWireGuardPeer(ctx, routeID); err == nil {
 			return routeID, nil
@@ -378,18 +321,6 @@ func resolvePhoneHomePeerUID(ctx context.Context, routeID, clientIP string, smd 
 				return "", err
 			} else if found {
 				return uid, nil
-			}
-		}
-	}
-
-	if smd != nil {
-		if componentID, err := smdclient.ResolveComponentID(smd, clientIP); err == nil && componentID != "" {
-			if wgIP, err := smd.WGIPfromID(componentID); err == nil && wgIP != "" {
-				if uid, found, err := findWireGuardPeerUIDByVPNIP(ctx, wgIP); err != nil {
-					return "", err
-				} else if found {
-					return uid, nil
-				}
 			}
 		}
 	}
