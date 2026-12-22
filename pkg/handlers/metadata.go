@@ -5,6 +5,7 @@
 package handlers
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -93,11 +94,22 @@ type InstanceMetadata struct {
 	Annotations map[string]string `json:"annotations,omitempty" yaml:"annotations,omitempty"`
 }
 
-func resolveRequestComponentID(smd smdclient.SMDClient, ip string) (string, error) {
+func resolveRequestComponentID(w http.ResponseWriter, smd smdclient.SMDClient, ip string) (string, error) {
 	if ip == "" {
-		return "", fmt.Errorf("request has no resolved client IP")
+		http.Error(w, "node not found", http.StatusNotFound)
+		return "", smdclient.ErrComponentNotFound
 	}
-	return smdclient.ResolveComponentID(smd, ip)
+	id, err := smdclient.ResolveComponentID(smd, ip)
+	if err == nil {
+		return id, nil
+	}
+	log.Error().Err(err).Str("ip", ip).Msg("Failed to resolve node identity")
+	if errors.Is(err, smdclient.ErrComponentNotFound) || errors.Is(err, smdclient.ErrAmbiguousIPOwner) {
+		http.Error(w, "node not found", http.StatusNotFound)
+	} else {
+		http.Error(w, "node inventory temporarily unavailable", http.StatusServiceUnavailable)
+	}
+	return "", err
 }
 
 // MetaDataHandler returns metadata for the requesting node based on its IP address
@@ -107,10 +119,8 @@ func MetaDataHandler(smd smdclient.SMDClient, store Store) http.HandlerFunc {
 		ip := requestip.Client(r)
 		log.Debug().Msgf("Metadata request from IP: %s", ip)
 
-		id, err := resolveRequestComponentID(smd, ip)
+		id, err := resolveRequestComponentID(w, smd, ip)
 		if err != nil {
-			log.Error().Err(err).Msgf("Failed to get component ID from IP %s", ip)
-			http.Error(w, "node not found", http.StatusNotFound)
 			return
 		}
 
@@ -120,15 +130,16 @@ func MetaDataHandler(smd smdclient.SMDClient, store Store) http.HandlerFunc {
 		component, err := smd.ComponentInformation(id)
 		if err != nil {
 			log.Error().Err(err).Msgf("Failed to get component information for %s", id)
-			http.Error(w, "component information not available", http.StatusInternalServerError)
+			http.Error(w, "component information not available", http.StatusServiceUnavailable)
 			return
 		}
 
 		// Get group memberships
 		groups, err := smd.GroupMembership(id)
 		if err != nil {
-			log.Warn().Err(err).Msgf("Failed to get group membership for %s, continuing with empty groups", id)
-			groups = []string{}
+			log.Warn().Err(err).Str("component", id).Msg("Failed to get group membership")
+			http.Error(w, "group membership temporarily unavailable", http.StatusServiceUnavailable)
+			return
 		}
 
 		// Get boot IP and MAC
@@ -388,10 +399,8 @@ func NetworkConfigHandler(smd smdclient.SMDClient, store Store) http.HandlerFunc
 		ip := requestip.Client(r)
 		log.Debug().Msgf("Network-config request from IP: %s", ip)
 
-		id, err := resolveRequestComponentID(smd, ip)
+		id, err := resolveRequestComponentID(w, smd, ip)
 		if err != nil {
-			log.Error().Err(err).Msgf("Failed to get component ID from IP %s", ip)
-			http.Error(w, "node not found", http.StatusNotFound)
 			return
 		}
 
@@ -477,18 +486,17 @@ func VendorDataHandler(smd smdclient.SMDClient, store Store) http.HandlerFunc {
 		ip := requestip.Client(r)
 		log.Debug().Msgf("Vendor-data request from IP: %s", ip)
 
-		id, err := resolveRequestComponentID(smd, ip)
+		id, err := resolveRequestComponentID(w, smd, ip)
 		if err != nil {
-			log.Error().Err(err).Msgf("Failed to get component ID from IP %s", ip)
-			http.Error(w, "node not found", http.StatusNotFound)
 			return
 		}
 
 		// Get group memberships
 		groups, err := smd.GroupMembership(id)
 		if err != nil {
-			log.Warn().Err(err).Msgf("Failed to get group membership for %s, returning empty include list", id)
-			groups = []string{}
+			log.Warn().Err(err).Str("component", id).Msg("Failed to get group membership")
+			http.Error(w, "group membership temporarily unavailable", http.StatusServiceUnavailable)
+			return
 		}
 
 		// Get base URL
@@ -544,10 +552,8 @@ func GroupUserDataHandler(smd smdclient.SMDClient, store Store) http.HandlerFunc
 		ip := requestip.Client(r)
 		log.Debug().Msgf("Group user-data request from IP: %s for group: %s", ip, groupName)
 
-		id, err := resolveRequestComponentID(smd, ip)
+		id, err := resolveRequestComponentID(w, smd, ip)
 		if err != nil {
-			log.Error().Err(err).Msgf("Failed to get component ID from IP %s", ip)
-			http.Error(w, "node not found", http.StatusNotFound)
 			return
 		}
 
@@ -555,7 +561,7 @@ func GroupUserDataHandler(smd smdclient.SMDClient, store Store) http.HandlerFunc
 		groups, err := smd.GroupMembership(id)
 		if err != nil {
 			log.Error().Err(err).Msgf("Failed to get group membership for %s", id)
-			http.Error(w, "failed to verify group membership", http.StatusInternalServerError)
+			http.Error(w, "group membership temporarily unavailable", http.StatusServiceUnavailable)
 			return
 		}
 
@@ -579,7 +585,7 @@ func GroupUserDataHandler(smd smdclient.SMDClient, store Store) http.HandlerFunc
 		component, err := smd.ComponentInformation(id)
 		if err != nil {
 			log.Error().Err(err).Msgf("Failed to get component information for %s", id)
-			http.Error(w, "component information not available", http.StatusInternalServerError)
+			http.Error(w, "component information not available", http.StatusServiceUnavailable)
 			return
 		}
 

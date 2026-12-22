@@ -5,6 +5,8 @@
 package handlers_test
 
 import (
+	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -146,5 +148,112 @@ func TestMetaDataHandlerRejectsAmbiguousManagementIP(t *testing.T) {
 
 	if w.Code != http.StatusNotFound || strings.Contains(w.Body.String(), "instance-id:") {
 		t.Fatalf("expected a 404 without instance metadata, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+type bootstrapBackend struct {
+	*smdclient.MockSMDClient
+	lookupErr error
+	groupErr  error
+}
+
+func (b *bootstrapBackend) IDfromIP(ip string) (string, error) {
+	if b.lookupErr != nil {
+		return "", b.lookupErr
+	}
+	return b.MockSMDClient.IDfromIP(ip)
+}
+
+func (b *bootstrapBackend) GroupMembership(id string) ([]string, error) {
+	if b.groupErr != nil {
+		return nil, b.groupErr
+	}
+	return b.MockSMDClient.GroupMembership(id)
+}
+
+func TestVendorDataForNodeAddedBetweenSyncs(t *testing.T) {
+	const node = "x1000c0s0b0n0"
+	backend := smdclient.NewMockSMDClient()
+	service := smdclient.NewSMDIntegrationService(backend, smdclient.IntegrationOptions{SyncEnabled: true})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	service.SignalTokenReady()
+	service.StartSyncWorker(ctx)
+	deadline := time.Now().Add(time.Second)
+	for ready, _ := service.InitialSyncStatus(); !ready; ready, _ = service.InitialSyncStatus() {
+		if time.Now().After(deadline) {
+			t.Fatal("SMD snapshot did not initialize")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	backend.AddComponent(&smdclient.Component{ID: node, IP: "192.0.2.10"})
+	backend.AddGroupMembership(node, []string{"compute"})
+	store := &integrationStore{
+		clusterDefaults: &handlers.ClusterDefaults{BaseURL: "http://metadata.example/seed"},
+		groupData: map[string]*cloudinitv1.Group{
+			"compute": {Spec: cloudinitv1.GroupSpec{Template: "#cloud-config\n{}\n"}},
+		},
+	}
+
+	router := chi.NewRouter()
+	router.Get("/meta-data", handlers.MetaDataHandler(service, store))
+	router.Get("/vendor-data", handlers.VendorDataHandler(service, store))
+
+	// A live lookup can populate just the component even when the node was
+	// absent from the most recent successful background snapshot.
+	if _, err := service.ComponentInformation(node); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/meta-data", "/vendor-data"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.RemoteAddr = "192.0.2.10:12345"
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, req)
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s returned %d: %s", path, response.Code, response.Body)
+		}
+		if path == "/vendor-data" && !strings.Contains(response.Body.String(), "/seed/compute.yaml") {
+			t.Fatalf("missing group include: %s", response.Body)
+		}
+	}
+}
+
+func TestBootHandlersDistinguishUnavailableInventory(t *testing.T) {
+	const node = "x1000c0s0b0n0"
+	unavailable := errors.New("SMD is temporarily unavailable")
+	for _, tc := range []struct {
+		name       string
+		address    string
+		lookupErr  error
+		groupErr   error
+		wantStatus int
+	}{
+		{name: "unknown address", address: "192.0.2.99:12345", wantStatus: http.StatusNotFound},
+		{name: "identity lookup unavailable", address: "192.0.2.10:12345", lookupErr: unavailable, wantStatus: http.StatusServiceUnavailable},
+		{name: "membership unavailable on partially cached node", address: "192.0.2.10:12345", groupErr: unavailable, wantStatus: http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backend := &bootstrapBackend{MockSMDClient: smdclient.NewMockSMDClient(), lookupErr: tc.lookupErr, groupErr: tc.groupErr}
+			backend.AddComponent(&smdclient.Component{ID: node, IP: "192.0.2.10"})
+			service := smdclient.NewSMDIntegrationService(backend, smdclient.IntegrationOptions{SyncEnabled: true})
+			if _, err := service.ComponentInformation(node); err != nil {
+				t.Fatal(err)
+			}
+
+			store := &integrationStore{}
+			router := chi.NewRouter()
+			router.Get("/meta-data", handlers.MetaDataHandler(service, store))
+			router.Get("/vendor-data", handlers.VendorDataHandler(service, store))
+			for _, path := range []string{"/meta-data", "/vendor-data"} {
+				req := httptest.NewRequest(http.MethodGet, path, nil)
+				req.RemoteAddr = tc.address
+				response := httptest.NewRecorder()
+				router.ServeHTTP(response, req)
+				if response.Code != tc.wantStatus {
+					t.Errorf("%s returned %d: %s, want %d", path, response.Code, response.Body, tc.wantStatus)
+				}
+			}
+		})
 	}
 }

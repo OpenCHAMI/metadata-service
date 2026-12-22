@@ -5,6 +5,7 @@
 package smdclient
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -20,6 +21,7 @@ import (
 const (
 	smdGatewayPathPrefix = "/apis/smd"
 	smdAPIVersionPath    = "/hsm/v2"
+	bootLookupTimeout    = 2 * time.Second
 )
 
 // HTTPClient is an SMD client backed by the SMD HTTP API.
@@ -79,7 +81,9 @@ func (c *HTTPClient) IDfromIP(ip string) (string, error) {
 	// identifies the caller.
 	params := url.Values{}
 	params.Set("IPAddress", ip)
-	body, err := c.getRaw("/Inventory/EthernetInterfaces", params)
+	ctx, cancel := context.WithTimeout(context.Background(), bootLookupTimeout)
+	defer cancel()
+	body, err := c.getRawWithContext(ctx, "/Inventory/EthernetInterfaces", params)
 	if err != nil {
 		return "", err
 	}
@@ -161,7 +165,9 @@ func (c *HTTPClient) ComponentInformation(id string) (*Component, error) {
 	}
 
 	path := fmt.Sprintf("/State/Components/%s", id)
-	body, err := c.getRaw(path, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), bootLookupTimeout)
+	defer cancel()
+	body, err := c.getRawWithContext(ctx, path, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -196,8 +202,15 @@ func (c *HTTPClient) ComponentInformation(id string) (*Component, error) {
 // GroupMembership returns the list of groups a component belongs to.
 func (c *HTTPClient) GroupMembership(id string) ([]string, error) {
 	path := fmt.Sprintf("/memberships/%s", id)
+	ctx, cancel := context.WithTimeout(context.Background(), bootLookupTimeout)
+	defer cancel()
+	body, err := c.getRawWithContext(ctx, path, nil)
+	if err != nil {
+		return nil, err
+	}
+
 	var resp membershipResponse
-	if err := c.doGet(path, nil, &resp); err != nil {
+	if err := json.Unmarshal(body, &resp); err != nil {
 		return nil, err
 	}
 	if len(resp.GroupLabels) > 0 {
@@ -300,12 +313,16 @@ func (c *HTTPClient) doGet(path string, params url.Values, out any) error {
 }
 
 func (c *HTTPClient) getRaw(path string, params url.Values) ([]byte, error) {
+	return c.getRawWithContext(context.Background(), path, params)
+}
+
+func (c *HTTPClient) getRawWithContext(ctx context.Context, path string, params url.Values) ([]byte, error) {
 	fullURL := c.baseURL + path
 	if len(params) > 0 {
 		fullURL += "?" + params.Encode()
 	}
 
-	req, err := http.NewRequest(http.MethodGet, fullURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fullURL, nil)
 	if err != nil {
 		return nil, err
 	}
