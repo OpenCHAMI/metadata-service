@@ -55,7 +55,7 @@ func newFeatureRouterWithConfig(t *testing.T, cfg *Config, register func(context
 	registerServerIntegrations = register
 	t.Cleanup(func() { registerServerIntegrations = origRegister })
 
-	r, err := newRouter(context.Background(), cfg, features)
+	r, err := newRouter(context.Background(), cfg, features, &inboundSecurity{config: inboundSecurityConfig{InsecureDevelopment: true}})
 	if err != nil {
 		t.Fatalf("newRouter() failed: %v", err)
 	}
@@ -138,7 +138,7 @@ func TestNewRouterRejectsInvalidTrustedProxyCIDR(t *testing.T) {
 	cfg := DefaultConfig()
 	for _, cidr := range []string{"192.0.2.10", "0.0.0.0/0", "::/0"} {
 		cfg.TrustedProxyCIDRs = []string{cidr}
-		if _, err := newRouter(context.Background(), cfg, nil); err == nil {
+		if _, err := newRouter(context.Background(), cfg, nil, nil); err == nil {
 			t.Errorf("expected invalid CIDR %q to prevent startup", cidr)
 		}
 	}
