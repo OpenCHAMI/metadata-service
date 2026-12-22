@@ -308,7 +308,7 @@ func newRouter(appCtx context.Context, config *Config, features *generatedFeatur
 	r := chi.NewRouter()
 
 	// All middleware must be added before any routes.
-	r.Use(middleware.Logger)
+	r.Use(skipHealthLogging(config.Debug))
 	r.Use(middleware.Recoverer)
 	r.Use(middleware.RequestID)
 	r.Use(trustProxies)
@@ -338,6 +338,22 @@ func newRouter(appCtx context.Context, config *Config, features *generatedFeatur
 		return nil, integrationErr
 	}
 	return r, nil
+}
+
+func skipHealthLogging(debug bool) func(http.Handler) http.Handler {
+	if debug {
+		return middleware.Logger
+	}
+	return func(next http.Handler) http.Handler {
+		loggedHandler := middleware.Logger(next)
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/health" {
+				next.ServeHTTP(w, r)
+				return
+			}
+			loggedHandler.ServeHTTP(w, r)
+		})
+	}
 }
 
 // newMetricsHandler serves the feature-selected public routes, which is where
