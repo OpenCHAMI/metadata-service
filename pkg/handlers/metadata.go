@@ -105,12 +105,16 @@ func resolveRequestComponentID(w http.ResponseWriter, smd smdclient.SMDClient, i
 		return id, nil
 	}
 	log.Error().Err(err).Str("ip", ip).Msg("Failed to resolve node identity")
+	writeSMDLookupError(w, err, "node inventory temporarily unavailable")
+	return "", err
+}
+
+func writeSMDLookupError(w http.ResponseWriter, err error, unavailable string) {
 	if errors.Is(err, smdclient.ErrComponentNotFound) || errors.Is(err, smdclient.ErrAmbiguousIPOwner) {
 		http.Error(w, "node not found", http.StatusNotFound)
-	} else {
-		http.Error(w, "node inventory temporarily unavailable", http.StatusServiceUnavailable)
+		return
 	}
-	return "", err
+	http.Error(w, unavailable, http.StatusServiceUnavailable)
 }
 
 // MetaDataHandler returns metadata for the requesting node based on its IP address
@@ -131,7 +135,7 @@ func MetaDataHandler(smd smdclient.SMDClient, store Store) http.HandlerFunc {
 		component, err := smd.ComponentInformation(id)
 		if err != nil {
 			log.Error().Err(err).Msgf("Failed to get component information for %s", id)
-			http.Error(w, "component information not available", http.StatusServiceUnavailable)
+			writeSMDLookupError(w, err, "component information not available")
 			return
 		}
 
@@ -139,7 +143,7 @@ func MetaDataHandler(smd smdclient.SMDClient, store Store) http.HandlerFunc {
 		groups, err := smd.GroupMembership(id)
 		if err != nil {
 			log.Warn().Err(err).Str("component", id).Msg("Failed to get group membership")
-			http.Error(w, "group membership temporarily unavailable", http.StatusServiceUnavailable)
+			writeSMDLookupError(w, err, "group membership temporarily unavailable")
 			return
 		}
 
@@ -496,7 +500,7 @@ func VendorDataHandler(smd smdclient.SMDClient, store Store) http.HandlerFunc {
 		groups, err := smd.GroupMembership(id)
 		if err != nil {
 			log.Warn().Err(err).Str("component", id).Msg("Failed to get group membership")
-			http.Error(w, "group membership temporarily unavailable", http.StatusServiceUnavailable)
+			writeSMDLookupError(w, err, "group membership temporarily unavailable")
 			return
 		}
 
@@ -565,7 +569,7 @@ func GroupUserDataHandler(smd smdclient.SMDClient, store Store) http.HandlerFunc
 		groups, err := smd.GroupMembership(id)
 		if err != nil {
 			log.Error().Err(err).Msgf("Failed to get group membership for %s", id)
-			http.Error(w, "group membership temporarily unavailable", http.StatusServiceUnavailable)
+			writeSMDLookupError(w, err, "group membership temporarily unavailable")
 			return
 		}
 
@@ -589,7 +593,7 @@ func GroupUserDataHandler(smd smdclient.SMDClient, store Store) http.HandlerFunc
 		component, err := smd.ComponentInformation(id)
 		if err != nil {
 			log.Error().Err(err).Msgf("Failed to get component information for %s", id)
-			http.Error(w, "component information not available", http.StatusServiceUnavailable)
+			writeSMDLookupError(w, err, "component information not available")
 			return
 		}
 

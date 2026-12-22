@@ -52,6 +52,7 @@ func registerCustomServerIntegrations(serverCtx context.Context, r chi.Router) e
 		registerWireGuardRoutes(r, wgController, smdClient)
 	}
 
+	registerPhoneHomeRoute(r, wgController, smdClient)
 	RegisterCloudInitRoutes(r, smdClient, storeAdapter, viper.GetBool("enable_network_config"))
 	if smdRuntime.startWorkers != nil {
 		smdRuntime.startWorkers(serverCtx)

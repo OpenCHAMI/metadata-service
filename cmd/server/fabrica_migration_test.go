@@ -93,6 +93,7 @@ func TestRouterSeparatesTrustedProxyIdentityFromWireGuardPeers(t *testing.T) {
 				}
 				RegisterCloudInitRoutes(r, smd, NewStorageAdapter(), false)
 				registerWireGuardRoutes(r, nil, smd)
+				registerPhoneHomeRoute(r, nil, smd)
 				return nil
 			})
 			proxyStatus := http.StatusOK
@@ -112,7 +113,7 @@ func TestRouterSeparatesTrustedProxyIdentityFromWireGuardPeers(t *testing.T) {
 				{"direct VPN peer", http.MethodGet, "/meta-data", vpnAddress + ":1234", "192.0.2.12", http.StatusOK},
 				{"proxy within VPN subnet", http.MethodGet, "/meta-data", vpnProxy, vpnAddress, proxyStatus},
 				{"proxied enrollment", http.MethodPost, "/wg-init", proxy, vpnAddress, http.StatusForbidden},
-				{"proxied phone home", http.MethodPost, "/phone-home/" + node, vpnProxy, vpnAddress, http.StatusForbidden},
+				{"proxied phone home", http.MethodPost, "/phone-home/" + node, vpnProxy, vpnAddress, proxyStatus},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					req := httptest.NewRequest(tc.method, tc.path, nil)
@@ -125,7 +126,7 @@ func TestRouterSeparatesTrustedProxyIdentityFromWireGuardPeers(t *testing.T) {
 					if w.Code != tc.want {
 						t.Fatalf("status = %d, want %d: %s", w.Code, tc.want, w.Body)
 					}
-					if tc.want == http.StatusOK && !strings.Contains(w.Body.String(), "instance-id: "+node) {
+					if tc.path == "/meta-data" && tc.want == http.StatusOK && !strings.Contains(w.Body.String(), "instance-id: "+node) {
 						t.Fatalf("metadata resolved to the wrong node: %s", w.Body)
 					}
 				})
