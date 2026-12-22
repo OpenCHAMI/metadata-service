@@ -6,6 +6,8 @@ package main
 import (
 	"context"
 	"errors"
+	"slices"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -131,6 +133,38 @@ func TestReconciliationRuntimeReconcilesExistingWireGuardPeersWithoutController(
 	}
 	if updated.Status.Ready {
 		t.Fatalf("expected non-ready status, got %+v", updated.Status)
+	}
+}
+
+// Phone-home deletes the stored peer at once and the device peer later. If the
+// service stops in between, the next start must finish the removal.
+func TestReconciliationRuntimeRemovesPeersWithoutStoredResource(t *testing.T) {
+	initTestStorageBackend(t)
+	initTestEventBus(t)
+	controller := newTestWireGuardController(t)
+	const key = "8du8A89mlo7m1r8q4ScfGn6Af8Vx8gfX3E2qhW2C5VQ="
+	saveWireGuardPeerFixture(t, "wireguardpeer-stored", "stored", key, "100.97.0.9/32")
+	for id, ip := range map[string]string{
+		"wireguardpeer-stored": "100.97.0.9/32",
+		"wireguardpeer-gone":   "100.97.0.10/32",
+		"wireguardpeer_gone":   "100.97.0.11/32",
+		"10.0.0.7":             "100.97.0.12/32", // not from a resource
+	} {
+		if err := controller.UpsertPeer(id, "key-"+id, ip); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	runtime, err := initializeReconciliationRuntime(controller)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = runtime.Stop() }()
+
+	ids := controller.PeerIDs()
+	sort.Strings(ids)
+	if want := []string{"10.0.0.7", "wireguardpeer-stored"}; !slices.Equal(ids, want) {
+		t.Fatalf("peers after start: %v, want %v", ids, want)
 	}
 }
 

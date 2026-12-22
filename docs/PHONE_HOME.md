@@ -95,6 +95,7 @@ The existing `io.fabrica.wireguardpeer.deleted` lifecycle notification remains t
 reconciliation trigger. It signifies intent deletion, not completed tunnel shutdown.
 The reconciler waits 10 seconds before removing a peer for phone-home so the
 HTTP acknowledgement can traverse the tunnel.
+If the service stops during that wait, it removes the peer at the next start.
 Consumers should use the new outcome event when they need that distinction.
 
 ## Collection and delivery

@@ -150,3 +150,28 @@ func mustAddr(t *testing.T, s string) netip.Addr {
 	}
 	return ip
 }
+
+// A node that enrolls again with the same key gets a new peer while its old one
+// is still waiting for its delayed removal. Removing the old peer must leave
+// the new one on the device, with its own address.
+func TestRemovingAPeerKeepsAnotherPeerWithTheSameKey(t *testing.T) {
+	c, _ := newTestController(t)
+	dev := c.Device.(*memDevice)
+	for id, ip := range map[string]string{"old": "100.97.0.2/32", "new": "100.97.0.3/32"} {
+		if err := c.UpsertPeer(id, "key-a", ip); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := c.RemovePeerByID("old"); err != nil {
+		t.Fatal(err)
+	}
+	if got := dev.peers["key-a"]; got != "100.97.0.3/32" {
+		t.Fatalf("device has %q for the key, want the new peer's 100.97.0.3/32", got)
+	}
+	if err := c.RemovePeerByID("new"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := dev.peers["key-a"]; ok {
+		t.Fatal("the last peer with the key was removed but the device still has it")
+	}
+}
