@@ -93,6 +93,8 @@ lifecycle extensions and do not trigger another reconciliation/removal cycle.
 The existing `phoneHomeID` metadata is preserved on the lifecycle event.
 The existing `io.fabrica.wireguardpeer.deleted` lifecycle notification remains the
 reconciliation trigger. It signifies intent deletion, not completed tunnel shutdown.
+The reconciler waits 10 seconds before removing a peer for phone-home so the
+HTTP acknowledgement can traverse the tunnel.
 Consumers should use the new outcome event when they need that distinction.
 
 ## Collection and delivery

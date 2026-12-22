@@ -11,6 +11,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/openchami/fabrica/pkg/events"
 	fabricaStorage "github.com/openchami/fabrica/pkg/storage"
@@ -21,6 +22,12 @@ import (
 )
 
 var newReconciliationRuntimeFn = initializeReconciliationRuntime
+
+const phoneHomeRemovalDelay = 10 * time.Second
+
+var schedulePhoneHomeRemoval = func(remove func()) {
+	time.AfterFunc(phoneHomeRemovalDelay, remove)
+}
 
 // reconciliationRuntime wires Fabrica eventing to resource reconcilers. The
 // event bus itself is owned by the generated feature loader; this runtime only
@@ -133,7 +140,17 @@ func (r *reconciliationRuntime) handleResourceEvent(ctx context.Context, event e
 			} `json:"metadata"`
 		}
 		if err := event.DataAs(&change); err == nil && change.Metadata.Shutdown.Reason == "phone_home" {
-			ctx = notifications.WithShutdown(ctx, change.Metadata.Shutdown)
+			// Queue the lifecycle event before acknowledging phone-home, but
+			// leave the device peer in place so the acknowledgement can travel
+			// through the tunnel. Retain the shutdown details after the event
+			// subscriber's context ends.
+			shutdownCtx := context.WithoutCancel(notifications.WithShutdown(ctx, change.Metadata.Shutdown))
+			schedulePhoneHomeRemoval(func() {
+				if err := r.wireGuardPeerReconciler.Delete(shutdownCtx, uid); err != nil {
+					log.Printf("Failed to remove WireGuard peer %s after phone-home: %v", uid, err)
+				}
+			})
+			return nil
 		}
 		return r.wireGuardPeerReconciler.Delete(ctx, uid)
 	default:

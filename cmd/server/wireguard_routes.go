@@ -149,19 +149,6 @@ func registerWireGuardRoutes(r chi.Router, controller *wireguard.Controller, smd
 	})
 }
 
-// phoneHomeRemovalDelay is how long a phoned-home peer stays on the device
-// after its reply, so the reply can travel back through its tunnel.
-var phoneHomeRemovalDelay = 10 * time.Second
-
-// schedulePhoneHomeRemoval runs remove after phoneHomeRemovalDelay.
-var schedulePhoneHomeRemoval = func(remove func()) {
-	time.AfterFunc(phoneHomeRemovalDelay, remove)
-}
-
-var publishWireGuardPeerDeleted = func(ctx context.Context, uid, name string, metadata map[string]interface{}) error {
-	return events.PublishResourceDeleted(ctx, "WireGuardPeer", uid, name, metadata)
-}
-
 func writeWGInitResponse(w http.ResponseWriter, controller *wireguard.Controller, peerUID, vpnIP string) {
 	resp := wgInitResponse{
 		Message:      "WireGuard peer allocation accepted",
