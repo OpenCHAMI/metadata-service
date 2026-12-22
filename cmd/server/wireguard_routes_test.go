@@ -207,7 +207,7 @@ func TestWGInitReturnsPeerCreatedThroughAPI(t *testing.T) {
 	smd.AddComponent(&smdclient.Component{ID: componentID, IP: "10.0.0.9", NID: 1000})
 	smd.AddComponent(&smdclient.Component{ID: "x1000c0s0b0n1", IP: "10.0.0.10", NID: 1001})
 	registerWireGuardRoutes(router, newTestWireGuardController(t), smd)
-	RegisterCloudInitRoutes(router, smd, NewStorageAdapter())
+	RegisterCloudInitRoutes(router, smd, NewStorageAdapter(), false)
 
 	// Peers created through /wireguardpeers keep the key as the client sent it,
 	// which may be an equivalent but unnormalized encoding.

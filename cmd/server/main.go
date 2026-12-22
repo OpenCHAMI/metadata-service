@@ -59,7 +59,8 @@ type Config struct {
 	SMDSyncInterval int  `mapstructure:"smd_sync_interval"`
 
 	// Feature Flags
-	Debug bool `mapstructure:"debug"`
+	EnableNetworkConfig bool `mapstructure:"enable_network_config"`
+	Debug               bool `mapstructure:"debug"`
 
 	// EnableMetrics starts the dedicated metrics listener on MetricsPort.
 	EnableMetrics bool `mapstructure:"enable_metrics"`
@@ -175,6 +176,8 @@ func init() {
 	// SMD sync flags
 	serveCmd.Flags().Bool("smd-sync-enabled", true, "Enable background SMD cache sync worker")
 	serveCmd.Flags().Int("smd-sync-interval", 60, "SMD cache sync interval in seconds")
+
+	serveCmd.Flags().Bool("enable-network-config", false, "Serve SMD-derived network configuration to cloud-init")
 
 	// Dedicated metrics listener flags
 	serveCmd.Flags().Bool("enable-metrics", false, "Start the dedicated metrics listener when true, or disable metrics when explicitly false")
