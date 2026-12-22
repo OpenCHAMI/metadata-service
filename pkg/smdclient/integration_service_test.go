@@ -7,6 +7,8 @@ package smdclient
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
@@ -258,5 +260,53 @@ func TestSMDIntegrationServiceSyncRespondsToContextCancellationWhileWaitingForTo
 	case <-workerExited:
 	case <-time.After(time.Second):
 		t.Fatal("sync worker did not exit after context cancellation while waiting for token")
+	}
+}
+
+func TestSMDIntegrationServiceServesKnownNodeWhenSMDIsSlow(t *testing.T) {
+	const (
+		node    = "x1000c0s0b0n0"
+		address = "192.0.2.10"
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/hsm/v2/Inventory/EthernetInterfaces" || r.URL.Query().Get("IPAddress") != address {
+			t.Errorf("unexpected request for a cached field: %s", r.URL)
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+	service := NewSMDIntegrationService(NewHTTPClient(server.URL, ""), IntegrationOptions{SyncEnabled: true, SyncInterval: time.Minute})
+	service.lastRun = time.Now().Add(-3 * time.Minute)
+	service.ipToID[address] = node
+	service.nodes[node] = nodeSnapshot{
+		component: &Component{ID: node, IP: address},
+		groups:    []string{"compute"},
+		nics:      []EthernetNIC{},
+		ifaces:    []EthernetInterface{},
+	}
+
+	start := time.Now()
+	if id, err := service.ResolveComponentID(address); id != node || err != nil {
+		t.Fatalf("resolve returned %q, %v", id, err)
+	}
+	if component, err := service.ComponentInformation(node); component == nil || component.ID != node || err != nil {
+		t.Fatalf("component returned %+v, %v", component, err)
+	}
+	if groups, err := service.GroupMembership(node); len(groups) != 1 || groups[0] != "compute" || err != nil {
+		t.Fatalf("groups returned %v, %v", groups, err)
+	}
+	if ip, err := service.IPfromID(node); ip != address || err != nil {
+		t.Fatalf("boot IP returned %q, %v", ip, err)
+	}
+	if nics, err := service.EthernetNICInfo(node); len(nics) != 0 || err != nil {
+		t.Fatalf("NICs returned %v, %v", nics, err)
+	}
+	if ifaces, err := service.EthernetInterfaces(node); len(ifaces) != 0 || err != nil {
+		t.Fatalf("interfaces returned %v, %v", ifaces, err)
+	}
+	if duration := time.Since(start); duration > 4*time.Second {
+		t.Fatalf("cached inventory took %v", duration)
 	}
 }

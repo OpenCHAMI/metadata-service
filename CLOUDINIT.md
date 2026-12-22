@@ -36,6 +36,16 @@ Mock nodes available by default
 
 ## Endpoint Behavior
 
+Node-specific endpoints return 404 when inventory cannot identify a unique node
+or SMD confirms the component is missing.
+If SMD cannot answer a required identity, component, or membership lookup and no
+cached data is available, the endpoint returns 503. Cloud-init retries depend
+on the client version. Some versions keep retrying vendor-data while a 503
+persists, while older clients may boot without vendor-data after retrying.
+Live SMD node lookups, including optional NIC and interface lookups, have a
+two-second deadline per lookup. If background refresh fails, completed inventory
+data can remain stale until the next successful refresh.
+
 ### `/meta-data`
 
 Returns cloud-init metadata in YAML format.

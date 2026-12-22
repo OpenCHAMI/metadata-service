@@ -12,7 +12,7 @@ import (
 // ErrAmbiguousIPOwner reports that multiple components claim a management IP.
 var ErrAmbiguousIPOwner = errors.New("ambiguous IP owner")
 
-// ErrComponentNotFound means SMD answered successfully but no component owns the address.
+// ErrComponentNotFound means SMD confirmed that the requested component does not exist or the address has no owner.
 var ErrComponentNotFound = errors.New("no component found")
 
 // addIPOwner records conflicting claims as a present key with an empty owner.

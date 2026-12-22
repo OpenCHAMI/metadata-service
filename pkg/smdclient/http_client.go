@@ -5,7 +5,9 @@
 package smdclient
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -20,6 +22,7 @@ import (
 const (
 	smdGatewayPathPrefix = "/apis/smd"
 	smdAPIVersionPath    = "/hsm/v2"
+	bootLookupTimeout    = 2 * time.Second
 )
 
 // HTTPClient is an SMD client backed by the SMD HTTP API.
@@ -79,7 +82,9 @@ func (c *HTTPClient) IDfromIP(ip string) (string, error) {
 	// identifies the caller.
 	params := url.Values{}
 	params.Set("IPAddress", ip)
-	body, err := c.getRaw("/Inventory/EthernetInterfaces", params)
+	ctx, cancel := context.WithTimeout(context.Background(), bootLookupTimeout)
+	defer cancel()
+	body, err := c.getRawWithContext(ctx, "/Inventory/EthernetInterfaces", params)
 	if err != nil {
 		return "", err
 	}
@@ -161,7 +166,7 @@ func (c *HTTPClient) ComponentInformation(id string) (*Component, error) {
 	}
 
 	path := fmt.Sprintf("/State/Components/%s", id)
-	body, err := c.getRaw(path, nil)
+	body, err := c.getComponentRaw(path, id)
 	if err != nil {
 		return nil, err
 	}
@@ -182,7 +187,7 @@ func (c *HTTPClient) ComponentInformation(id string) (*Component, error) {
 		return nil, err
 	}
 	if len(list.Components) == 0 {
-		return nil, fmt.Errorf("no component found for ID %s", id)
+		return nil, fmt.Errorf("%w for ID %s", ErrComponentNotFound, id)
 	}
 	ip := list.Components[0].IP
 	if ip == "" {
@@ -196,8 +201,13 @@ func (c *HTTPClient) ComponentInformation(id string) (*Component, error) {
 // GroupMembership returns the list of groups a component belongs to.
 func (c *HTTPClient) GroupMembership(id string) ([]string, error) {
 	path := fmt.Sprintf("/memberships/%s", id)
+	body, err := c.getComponentRaw(path, id)
+	if err != nil {
+		return nil, err
+	}
+
 	var resp membershipResponse
-	if err := c.doGet(path, nil, &resp); err != nil {
+	if err := json.Unmarshal(body, &resp); err != nil {
 		return nil, err
 	}
 	if len(resp.GroupLabels) > 0 {
@@ -234,8 +244,10 @@ func (c *HTTPClient) EthernetNICInfo(id string) ([]EthernetNIC, error) {
 	}
 
 	path := fmt.Sprintf("/Inventory/ComponentEndpoints/%s", id)
+	ctx, cancel := context.WithTimeout(context.Background(), bootLookupTimeout)
+	defer cancel()
 	var resp componentEndpointResponse
-	if err := c.doGet(path, nil, &resp); err != nil {
+	if err := c.doGet(ctx, path, nil, &resp); err != nil {
 		return nil, err
 	}
 
@@ -268,8 +280,10 @@ func (c *HTTPClient) EthernetInterfaces(id string) ([]EthernetInterface, error) 
 
 	params := url.Values{}
 	params.Set("ComponentID", id)
+	ctx, cancel := context.WithTimeout(context.Background(), bootLookupTimeout)
+	defer cancel()
 	var resp []compEthInterfaceV2
-	if err := c.doGet("/Inventory/EthernetInterfaces", params, &resp); err != nil {
+	if err := c.doGet(ctx, "/Inventory/EthernetInterfaces", params, &resp); err != nil {
 		return nil, err
 	}
 	ifaces := make([]EthernetInterface, 0, len(resp))
@@ -291,21 +305,42 @@ func (c *HTTPClient) EthernetInterfaces(id string) ([]EthernetInterface, error) 
 	return ifaces, nil
 }
 
-func (c *HTTPClient) doGet(path string, params url.Values, out any) error {
-	body, err := c.getRaw(path, params)
+func (c *HTTPClient) getComponentRaw(path, id string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), bootLookupTimeout)
+	defer cancel()
+
+	body, err := c.getRawWithContext(ctx, path, nil)
+	var status *smdResponseError
+	if errors.As(err, &status) && status.code == http.StatusNotFound {
+		return nil, fmt.Errorf("%w for ID %s", ErrComponentNotFound, id)
+	}
+	return body, err
+}
+
+func (c *HTTPClient) doGet(ctx context.Context, path string, params url.Values, out any) error {
+	body, err := c.getRawWithContext(ctx, path, params)
 	if err != nil {
 		return err
 	}
 	return json.Unmarshal(body, out)
 }
 
-func (c *HTTPClient) getRaw(path string, params url.Values) ([]byte, error) {
+type smdResponseError struct {
+	code int
+	body string
+}
+
+func (e *smdResponseError) Error() string {
+	return fmt.Sprintf("smd request failed (%d): %s", e.code, e.body)
+}
+
+func (c *HTTPClient) getRawWithContext(ctx context.Context, path string, params url.Values) ([]byte, error) {
 	fullURL := c.baseURL + path
 	if len(params) > 0 {
 		fullURL += "?" + params.Encode()
 	}
 
-	req, err := http.NewRequest(http.MethodGet, fullURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fullURL, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -359,7 +394,7 @@ func (c *HTTPClient) getRaw(path string, params url.Values) ([]byte, error) {
 		return nil, closeErr
 	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return nil, fmt.Errorf("smd request failed: %s", strings.TrimSpace(string(body)))
+		return nil, &smdResponseError{code: resp.StatusCode, body: strings.TrimSpace(string(body))}
 	}
 	return body, nil
 }
@@ -367,7 +402,7 @@ func (c *HTTPClient) getRaw(path string, params url.Values) ([]byte, error) {
 // ListComponents returns all components from SMD.
 func (c *HTTPClient) ListComponents() ([]*Component, error) {
 	var resp componentListResponse
-	if err := c.doGet("/State/Components", nil, &resp); err != nil {
+	if err := c.doGet(context.Background(), "/State/Components", nil, &resp); err != nil {
 		return nil, err
 	}
 
@@ -393,7 +428,7 @@ func (c *HTTPClient) ListComponents() ([]*Component, error) {
 // BulkGroupMemberships retrieves group memberships for all components in a single call.
 func (c *HTTPClient) BulkGroupMemberships() (map[string][]string, error) {
 	var resp []membershipResponse
-	if err := c.doGet("/memberships", nil, &resp); err != nil {
+	if err := c.doGet(context.Background(), "/memberships", nil, &resp); err != nil {
 		return nil, err
 	}
 
@@ -413,7 +448,7 @@ func (c *HTTPClient) BulkGroupMemberships() (map[string][]string, error) {
 // BulkEthernetInterfaces retrieves all EthernetInterfaces for all components in a single call.
 func (c *HTTPClient) BulkEthernetInterfaces() (map[string][]EthernetInterface, error) {
 	var resp []compEthInterfaceV2
-	if err := c.doGet("/Inventory/EthernetInterfaces", nil, &resp); err != nil {
+	if err := c.doGet(context.Background(), "/Inventory/EthernetInterfaces", nil, &resp); err != nil {
 		return nil, err
 	}
 
@@ -455,7 +490,7 @@ func (c *HTTPClient) BulkEthernetNICInfo() (map[string][]EthernetNIC, error) {
 		ComponentEndpoints []componentEndpointResponse `json:"ComponentEndpoints"`
 	}
 
-	if err := c.doGet("/Inventory/ComponentEndpoints", nil, &resp); err != nil {
+	if err := c.doGet(context.Background(), "/Inventory/ComponentEndpoints", nil, &resp); err != nil {
 		return nil, err
 	}
 
