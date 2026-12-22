@@ -24,7 +24,7 @@ Flags used below can also be set in a config file (`--config`, default `/etc/met
 1. Start the server with the built-in mock SMD data:
 
 	 ```bash
-	 go run ./cmd/server serve --host 127.0.0.1 --port 8888 --mock-smd --trusted-proxy-cidrs 127.0.0.1/32 --data-dir ./data
+	 go run ./cmd/server serve --host 127.0.0.1 --port 8888 --mock-smd --insecure-development --trusted-proxy-cidrs 127.0.0.1/32 --data-dir ./data
 	 ```
 
 2. Verify the service endpoints that work without any stored resources:

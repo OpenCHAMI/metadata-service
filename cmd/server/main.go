@@ -7,6 +7,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -105,9 +106,10 @@ func DefaultConfig() *Config {
 }
 
 var (
-	cfgFile string
-	config  *Config
-	mockSMD bool
+	cfgFile       string
+	config        *Config
+	mockSMD       bool
+	configReadErr error
 )
 
 var notifyShutdownSignals = func(ch chan<- os.Signal) {
@@ -149,6 +151,10 @@ func init() {
 	rootCmd.PersistentFlags().StringVar(&cfgFile, "config", "", "config file (default is /etc/metadata-service/config.yaml)")
 	rootCmd.PersistentFlags().Bool("debug", false, "Enable debug logging")
 	rootCmd.PersistentFlags().BoolVar(&mockSMD, "mock-smd", false, "Use built-in mock SMD data instead of requiring SMD_URL")
+	rootCmd.PersistentFlags().String("jwks-url", "", "JWKS URL for inbound operator JWT verification")
+	rootCmd.PersistentFlags().String("jwt-issuer", "", "Required issuer for inbound operator JWTs")
+	rootCmd.PersistentFlags().String("jwt-audience", "", "Required audience for inbound operator JWTs")
+	rootCmd.PersistentFlags().Bool("insecure-development", false, "Disable inbound JWT authorization for local development")
 
 	// Server flags
 	serveCmd.Flags().IntP("port", "p", 8080, "Port to listen on")
@@ -187,6 +193,11 @@ func init() {
 
 func initConfig() {
 	config = DefaultConfig()
+	configReadErr = nil
+	if err := discardServiceLinkPort(); err != nil {
+		configReadErr = fmt.Errorf("discard service-link port: %w", err)
+		return
+	}
 
 	if cfgFile != "" {
 		viper.SetConfigFile(cfgFile)
@@ -208,6 +219,11 @@ func initConfig() {
 	// Read config file if it exists
 	if err := viper.ReadInConfig(); err == nil {
 		log.Printf("Using config file: %s", viper.ConfigFileUsed())
+	} else {
+		var missing viper.ConfigFileNotFoundError
+		if cfgFile != "" || !errors.As(err, &missing) {
+			configReadErr = fmt.Errorf("read configuration: %w", err)
+		}
 	}
 
 	// Unmarshal config
@@ -223,11 +239,27 @@ func initConfig() {
 	}
 }
 
-func runServer(cmd *cobra.Command, args []string) error {
+func runServer(cmd *cobra.Command, _ []string) error {
+	if configReadErr != nil {
+		return configReadErr
+	}
+	auth, err := loadInboundSecurityConfig(viper.GetViper(), cmd.Flags().Changed("insecure-development"))
+	if err != nil {
+		return err
+	}
+	return serveHTTP(cmd.Context(), auth)
+}
+
+func serveHTTP(ctx context.Context, auth inboundSecurityConfig) error {
 	log.Printf("Starting github.com/openchami/metadata-service server...")
 
-	appCtx, appCancel := context.WithCancel(context.Background())
+	appCtx, appCancel := context.WithCancel(ctx)
 	defer appCancel()
+
+	security, err := newInboundSecurity(appCtx, auth)
+	if err != nil {
+		return err
+	}
 
 	// Initialize storage, eventing, and metrics selected by .fabrica.yaml.
 	features, err := loadGeneratedFeatures(appCtx, config)
@@ -237,7 +269,7 @@ func runServer(cmd *cobra.Command, args []string) error {
 	defer features.Close()
 	applyEventIdentityDefaults()
 
-	r, err := newRouter(appCtx, config, features)
+	r, err := newRouter(appCtx, config, features, security)
 	if err != nil {
 		return err
 	}
@@ -286,10 +318,10 @@ func runServer(cmd *cobra.Command, args []string) error {
 	appCancel()
 
 	// Graceful shutdown with timeout
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	if err := server.Shutdown(ctx); err != nil {
+	if err := server.Shutdown(shutdownCtx); err != nil {
 		return fmt.Errorf("server forced to shutdown: %w", err)
 	}
 
@@ -300,18 +332,22 @@ func runServer(cmd *cobra.Command, args []string) error {
 // newRouter builds the HTTP route tree. Routes in the protected group sit behind
 // the WireGuard middleware (and any generated protected middleware); a route
 // belongs in the public group only if callers must reach it unconditionally.
-func newRouter(appCtx context.Context, config *Config, features *generatedFeatureSet) (chi.Router, error) {
+func newRouter(appCtx context.Context, config *Config, features *generatedFeatureSet, security *inboundSecurity) (chi.Router, error) {
 	trustProxies, err := requestip.TrustProxies(config.TrustedProxyCIDRs)
 	if err != nil {
 		return nil, err
 	}
+	if security == nil {
+		return nil, fmt.Errorf("inbound security is required")
+	}
 	r := chi.NewRouter()
 
 	// All middleware must be added before any routes.
-	r.Use(middleware.Logger)
 	r.Use(middleware.Recoverer)
 	r.Use(middleware.RequestID)
 	r.Use(trustProxies)
+	r.Use(security.middleware(r))
+	r.Use(middleware.Logger)
 	features.Use(r)
 	r.Use(versioning.VersionNegotiationMiddleware(versioning.GlobalVersionRegistry, nil))
 
@@ -336,6 +372,9 @@ func newRouter(appCtx context.Context, config *Config, features *generatedFeatur
 	})
 	if integrationErr != nil {
 		return nil, integrationErr
+	}
+	if err := validateRouteInventory(r); err != nil {
+		return nil, err
 	}
 	return r, nil
 }
