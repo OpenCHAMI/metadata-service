@@ -20,10 +20,7 @@ func TestPhoneHomeRemovesThePeerOnlyAfterReplying(t *testing.T) {
 	controller := newTestWireGuardController(t)
 	registerWireGuardRoutes(router, controller, nil)
 
-	uid, err := wireGuardPeerUIDFromPublicKey(testPublicKeyA)
-	if err != nil {
-		t.Fatal(err)
-	}
+	const uid = "wireguardpeer-test"
 	saveWireGuardPeerFixture(t, uid, "node-a", testPublicKeyA, "100.97.0.8/32")
 
 	var scheduled []func()
