@@ -17,7 +17,7 @@ echo ""
 # Check server health
 if ! curl -s "${SERVER_URL}/health" > /dev/null 2>&1; then
     echo "❌ Server not running on ${SERVER_URL}"
-    echo "Start with: go run ./cmd/server serve --host 127.0.0.1 --port 8888 --mock-smd --trusted-proxy-cidrs 127.0.0.1/32"
+    echo "Start with: go run ./cmd/server serve --host 127.0.0.1 --port 8888 --mock-smd --insecure-development --trusted-proxy-cidrs 127.0.0.1/32"
     exit 1
 fi
 echo "✓ Server is running"

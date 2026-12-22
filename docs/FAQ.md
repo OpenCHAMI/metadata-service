@@ -51,7 +51,7 @@ Yes, nodes must have cloud-init installed and configured to use the NoCloud data
 
 1. **Start with mock SMD:**
    ```bash
-   go run ./cmd/server serve --host 127.0.0.1 --port 8888 --mock-smd --trusted-proxy-cidrs 127.0.0.1/32
+   go run ./cmd/server serve --host 127.0.0.1 --port 8888 --mock-smd --insecure-development --trusted-proxy-cidrs 127.0.0.1/32
    ```
 
 2. **Test the endpoints:**
@@ -179,7 +179,7 @@ The service prefers HMN (Hardware Management Network) interfaces when available.
 
 ```bash
 # Start server with mock SMD
-go run ./cmd/server serve --host 127.0.0.1 --port 8888 --mock-smd --trusted-proxy-cidrs 127.0.0.1/32
+go run ./cmd/server serve --host 127.0.0.1 --port 8888 --mock-smd --insecure-development --trusted-proxy-cidrs 127.0.0.1/32
 
 # Simulate node request
 curl -H "X-Forwarded-For: 10.252.0.26" http://127.0.0.1:8888/meta-data

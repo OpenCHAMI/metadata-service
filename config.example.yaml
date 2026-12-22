@@ -43,6 +43,12 @@ port: 8080
 # Env var: METADATA_SERVICE_TRUSTED_PROXY_CIDRS (comma-separated)
 trusted_proxy_cidrs: []
 
+# Inbound operator JWT verifier. Set all three values for a deployed server.
+# Environment variables use the METADATA_SERVICE_ prefix.
+# jwks_url: https://identity.example.org/.well-known/jwks.json
+# jwt_issuer: https://identity.example.org
+# jwt_audience: metadata-service
+
 # Host/IP address to bind to
 #
 # Default: 0.0.0.0 (i.e. all interfaces)
