@@ -340,7 +340,7 @@ func TestWireGuardRoutesHappyPathWithSMDIntegration(t *testing.T) {
 	registerWireGuardRoutes(router, controller, mockSMD)
 
 	req := httptest.NewRequest(http.MethodPost, "/wg-init", bytes.NewBufferString(`{"public_key":"`+testPublicKeyA+`"}`))
-	req.Header.Set("X-Forwarded-For", "10.0.0.7")
+	req.RemoteAddr = "10.0.0.7:1234"
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 
@@ -371,36 +371,10 @@ func TestWireGuardRoutesHappyPathWithSMDIntegration(t *testing.T) {
 	}
 
 	phoneHome := httptest.NewRequest(http.MethodPost, "/phone-home/x1000c0s0b0n0", nil)
-	phoneHome.Header.Set("X-Forwarded-For", "10.0.0.7")
+	phoneHome.RemoteAddr = "10.0.0.7:1234"
 	phoneHomeResp := httptest.NewRecorder()
 	router.ServeHTTP(phoneHomeResp, phoneHome)
 	if phoneHomeResp.Code != http.StatusOK {
 		t.Fatalf("expected 200 from phone-home, got %d", phoneHomeResp.Code)
 	}
-}
-
-func TestGetClientIPFromRequestParsesForwardingHeaders(t *testing.T) {
-	t.Run("xff first", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/wg-init", nil)
-		req.Header.Set("X-Forwarded-For", "10.9.8.7")
-		if got := getClientIPFromRequest(req); got != "10.9.8.7" {
-			t.Fatalf("expected X-Forwarded-For IP, got %q", got)
-		}
-	})
-
-	t.Run("forwarded fallback", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/wg-init", nil)
-		req.Header.Set("Forwarded", `for="192.0.2.44";proto=https`)
-		if got := getClientIPFromRequest(req); got != "192.0.2.44" {
-			t.Fatalf("expected Forwarded IP, got %q", got)
-		}
-	})
-
-	t.Run("remote addr fallback", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/wg-init", nil)
-		req.RemoteAddr = "203.0.113.9:12345"
-		if got := getClientIPFromRequest(req); got != "203.0.113.9" {
-			t.Fatalf("expected remote addr IP, got %q", got)
-		}
-	})
 }

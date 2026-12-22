@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: © 2025 OpenCHAMI a Series of LF Projects, LLC
 
 /*
-Package cloud-init provides a cloud-init metadata service built on the OpenCHAMI Fabrica framework.
+Package metadataservice documents the OpenCHAMI cloud-init metadata service built on the OpenCHAMI Fabrica framework.
 
 It serves as a modern replacement for the legacy OpenCHAMI/cloud-init service, with generated REST APIs,
 resource validation, and integration with the State Management Database (SMD).
@@ -79,7 +79,7 @@ Group templates are rendered with merged runtime context including:
 
 # Node Identification
 
-Request identity is resolved from X-Forwarded-For when present, then request source address.
+Request identity uses the direct connection address or X-Forwarded-For from a trusted reverse proxy.
 The service resolves requester IP to component ID through the SMD client resolver path.
 
 # Cloud-Init Integration
@@ -102,10 +102,10 @@ The service only uses the built-in mock SMD client when --mock-smd is set.
 Example workflow:
 
 	  # Start server with mock SMD
-	  go run ./cmd/server serve --port 8888 --mock-smd
+	  go run ./cmd/server serve --host 127.0.0.1 --port 8888 --mock-smd --trusted-proxy-cidrs 127.0.0.1/32
 
 		# Request metadata for a mock node IP
-		curl -H "X-Forwarded-For: 10.252.0.26" http://localhost:8888/meta-data
+		curl -H "X-Forwarded-For: 10.252.0.26" http://127.0.0.1:8888/meta-data
 
 		# Create a group using generated client
 		go run ./cmd/client/main.go --server http://localhost:8888 group create \
@@ -184,4 +184,4 @@ For production deployment:
 
 See README.md and CLOUDINIT.md for endpoint details and deployment usage.
 */
-package main
+package metadataservice

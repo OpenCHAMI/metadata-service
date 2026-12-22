@@ -6,15 +6,14 @@ package handlers
 
 import (
 	"fmt"
-	"net"
 	"net/http"
 	"net/url"
 	"slices"
-	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/openchami/fabrica/pkg/fabrica"
 	cloudinitv1 "github.com/openchami/metadata-service/apis/cloud-init.openchami.io/v1"
+	"github.com/openchami/metadata-service/internal/requestip"
 	"github.com/openchami/metadata-service/pkg/smdclient"
 	"github.com/rs/zerolog/log"
 	"gopkg.in/yaml.v3"
@@ -94,23 +93,10 @@ type InstanceMetadata struct {
 	Annotations map[string]string `json:"annotations,omitempty" yaml:"annotations,omitempty"`
 }
 
-// getActualRequestIP extracts the real client IP from the request,
-// handling X-Forwarded-For headers for proxy scenarios
-func getActualRequestIP(r *http.Request) string {
-	// Check X-Forwarded-For header first (for proxies)
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		return strings.TrimSpace(strings.Split(xff, ",")[0])
-	}
-
-	// Fall back to RemoteAddr
-	ip, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return ip
-}
-
 func resolveRequestComponentID(smd smdclient.SMDClient, ip string) (string, error) {
+	if ip == "" {
+		return "", fmt.Errorf("request has no resolved client IP")
+	}
 	return smdclient.ResolveComponentID(smd, ip)
 }
 
@@ -118,7 +104,7 @@ func resolveRequestComponentID(smd smdclient.SMDClient, ip string) (string, erro
 func MetaDataHandler(smd smdclient.SMDClient, store Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		// Get component ID from requesting IP
-		ip := getActualRequestIP(r)
+		ip := requestip.Client(r)
 		log.Debug().Msgf("Metadata request from IP: %s", ip)
 
 		id, err := resolveRequestComponentID(smd, ip)
@@ -399,7 +385,7 @@ func buildInterfacesArray(nics []smdclient.EthernetNIC, ifaces []smdclient.Ether
 func NetworkConfigHandler(smd smdclient.SMDClient, store Store) http.HandlerFunc { //nolint:revive
 	return func(w http.ResponseWriter, r *http.Request) {
 		// Get component ID from requesting IP
-		ip := getActualRequestIP(r)
+		ip := requestip.Client(r)
 		log.Debug().Msgf("Network-config request from IP: %s", ip)
 
 		id, err := resolveRequestComponentID(smd, ip)
@@ -488,7 +474,7 @@ func UserDataHandler(w http.ResponseWriter, r *http.Request) { //nolint: revive
 func VendorDataHandler(smd smdclient.SMDClient, store Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		// Get component ID from requesting IP
-		ip := getActualRequestIP(r)
+		ip := requestip.Client(r)
 		log.Debug().Msgf("Vendor-data request from IP: %s", ip)
 
 		id, err := resolveRequestComponentID(smd, ip)
@@ -555,7 +541,7 @@ func GroupUserDataHandler(smd smdclient.SMDClient, store Store) http.HandlerFunc
 		groupName := chi.URLParam(r, "group")
 
 		// Get component ID from requesting IP
-		ip := getActualRequestIP(r)
+		ip := requestip.Client(r)
 		log.Debug().Msgf("Group user-data request from IP: %s for group: %s", ip, groupName)
 
 		id, err := resolveRequestComponentID(smd, ip)

@@ -13,15 +13,15 @@ This service implements a NoCloud-style metadata server for cloud-init. It resol
 1. Start the server with mock SMD enabled explicitly:
 
    ```bash
-  go run ./cmd/server/main.go serve --port 8888 --mock-smd
+  go run ./cmd/server serve --host 127.0.0.1 --port 8888 --mock-smd --trusted-proxy-cidrs 127.0.0.1/32
    ```
 
 2. Query the built-in mock nodes by HMN address through `X-Forwarded-For`:
 
    ```bash
-   curl -H "X-Forwarded-For: 10.252.0.26" http://localhost:8888/meta-data
-   curl -H "X-Forwarded-For: 10.252.0.26" http://localhost:8888/user-data
-   curl -H "X-Forwarded-For: 10.252.0.26" http://localhost:8888/network-config
+   curl -H "X-Forwarded-For: 10.252.0.26" http://127.0.0.1:8888/meta-data
+   curl -H "X-Forwarded-For: 10.252.0.26" http://127.0.0.1:8888/user-data
+   curl -H "X-Forwarded-For: 10.252.0.26" http://127.0.0.1:8888/network-config
    ```
 
 3. Create `ClusterDefaults` and `Group` resources before expecting useful `vendor-data` or `/{group}.yaml` responses. Without stored group resources, `/meta-data` still works, but group metadata and include lists will be empty.
@@ -41,7 +41,7 @@ Mock nodes available by default
 Returns cloud-init metadata in YAML format.
 
 Current behavior
-- Resolves the node by request IP, honoring `X-Forwarded-For`
+- Resolves the node by request IP, accepting `X-Forwarded-For` from configured proxies
 - Prefers a stored WireGuard IP to component lookup before falling back to direct IP lookup
 - Prefers HMN data when choosing the boot IP and MAC for a component with multiple interfaces
 - Includes every group membership in `instance_data.v1.vendor_data.groups`, even if a group has no template
@@ -130,8 +130,8 @@ Example response after creating `compute` and `green` groups:
 
 ```yaml
 #include
-http://localhost:8888/compute.yaml
-http://localhost:8888/green.yaml
+http://127.0.0.1:8888/compute.yaml
+http://127.0.0.1:8888/green.yaml
 ```
 
 ### `/network-config`
@@ -322,7 +322,7 @@ Group templates are stored and rendered as plain text. There is no `templateEnco
 ## Identity Resolution
 
 For both cloud-init and network-config requests, the server determines the node by:
-1. Reading `X-Forwarded-For` if present, otherwise the request remote address.
+1. Resolving the direct connection address or the X-Forwarded-For chain from a configured proxy.
 2. Looking up a component by WireGuard-assigned IP if one exists.
 3. Falling back to a direct SMD IP lookup.
 4. Querying SMD for component data, group membership, and Ethernet interfaces.

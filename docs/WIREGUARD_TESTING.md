@@ -147,10 +147,10 @@ bin/metadata-service-server serve \
   --data-dir /tmp/metadata-test-wgonly \
   --wireguard-server 100.97.0.1/24 \
   --wireguard-only
-curl -s $METADATA_SERVICE_HOST/wg-init -w "\nHTTP %{http_code}\n"                                    # 403
-curl -s -H "X-Forwarded-For: 100.97.0.5" $METADATA_SERVICE_HOST/wg-init \
-  -H "Content-Type: application/json" \
-  -d "{\"public_key\": \"$(wg genkey | wg pubkey)\"}" | jq .                                         # 202
+curl -s "$METADATA_SERVICE_HOST/meta-data" -w "\nHTTP %{http_code}\n"                               # 403 outside the VPN
+# From a registered WireGuard peer, use the server's VPN address directly.
+curl -s http://100.97.0.1:8080/meta-data -w "\nHTTP %{http_code}\n"                                  # 200 from the VPN
+curl -s $METADATA_SERVICE_HOST/metrics -o /dev/null -w "HTTP %{http_code}\n"                         # 200: public routes bypass wireguard-only
 ```
 
 ---

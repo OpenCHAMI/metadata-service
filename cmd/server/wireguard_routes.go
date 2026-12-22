@@ -22,6 +22,7 @@ import (
 	"github.com/openchami/fabrica/pkg/fabrica"
 	fabricaStorage "github.com/openchami/fabrica/pkg/storage"
 	v1 "github.com/openchami/metadata-service/apis/cloud-init.openchami.io/v1"
+	"github.com/openchami/metadata-service/internal/requestip"
 	"github.com/openchami/metadata-service/internal/storage"
 	"github.com/openchami/metadata-service/pkg/smdclient"
 	"github.com/openchami/metadata-service/pkg/wireguard"
@@ -40,26 +41,8 @@ type wgInitResponse struct {
 	ServerPort   string `json:"server-port"`
 }
 
-func getClientIPFromRequest(r *http.Request) string {
-	xff := r.Header.Get("X-Forwarded-For")
-	if xff != "" {
-		return xff
-	}
-	fwd := r.Header.Get("Forwarded")
-	if fwd != "" {
-		parts := strings.Split(fwd, ";")
-		for _, p := range parts {
-			p = strings.TrimSpace(p)
-			if strings.HasPrefix(p, "for=") {
-				return strings.Trim(strings.Split(p, "=")[1], "\"")
-			}
-		}
-	}
-	host, _, _ := net.SplitHostPort(r.RemoteAddr)
-	return host
-}
-
 func registerWireGuardRoutes(r chi.Router, controller *wireguard.Controller, smd smdclient.SMDClient) {
+	r = r.With(requireDirectWireGuardPeer)
 	r.Post("/wg-init", func(w http.ResponseWriter, r *http.Request) {
 		if controller == nil {
 			http.Error(w, "wireguard disabled", http.StatusServiceUnavailable)
@@ -97,7 +80,7 @@ func registerWireGuardRoutes(r chi.Router, controller *wireguard.Controller, smd
 			return
 		}
 
-		clientIP := getClientIPFromRequest(r)
+		clientIP := requestip.Peer(r).String()
 		requesterID := resolveRequesterIdentity(smd, clientIP)
 
 		allowedCIDR, vpnIP, err := allocateWireGuardPeerCIDR(controller)
@@ -155,7 +138,7 @@ func registerWireGuardRoutes(r chi.Router, controller *wireguard.Controller, smd
 		}
 
 		targetID := chi.URLParam(r, "id")
-		clientIP := getClientIPFromRequest(r)
+		clientIP := requestip.Peer(r).String()
 		peerUID, err := resolvePhoneHomePeerUID(r.Context(), targetID, clientIP, smd)
 		if err != nil {
 			log.Printf("Warning: unable to resolve phone-home UID for id=%q clientIP=%q: %v", targetID, clientIP, err)

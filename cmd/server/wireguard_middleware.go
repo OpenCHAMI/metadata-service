@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 
+	"github.com/openchami/metadata-service/internal/requestip"
 	"github.com/openchami/metadata-service/pkg/wireguard"
 )
 
@@ -18,16 +19,22 @@ func wireGuardOnlyMiddleware(controller *wireguard.Controller) func(http.Handler
 				next.ServeHTTP(w, r)
 				return
 			}
-			host, _, err := net.SplitHostPort(r.RemoteAddr)
-			if err != nil {
-				host = r.RemoteAddr
-			}
-			ip := net.ParseIP(host)
-			if ip == nil || !controller.Network.Contains(ip) {
+			peer := requestip.Peer(r)
+			if requestip.ViaProxy(r) || !controller.Network.Contains(net.IP(peer.AsSlice())) {
 				http.Error(w, "wireguard-only access required", http.StatusForbidden)
 				return
 			}
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+func requireDirectWireGuardPeer(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if requestip.ViaProxy(r) || !requestip.Peer(r).IsValid() {
+			http.Error(w, "direct connection required", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }

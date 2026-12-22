@@ -87,8 +87,8 @@ curl http://localhost:8080/openapi.json
 # Swagger UI (browser)
 open http://localhost:8080/docs
 
-# Cloud-init metadata (requires valid node IP)
-curl -H "X-Forwarded-For: 10.252.0.26" http://localhost:8080/meta-data
+# Cloud-init metadata (run from a registered node)
+curl http://metadata-service:8080/meta-data
 ```
 
 ---
@@ -261,11 +261,9 @@ curl "$SMD_URL/hsm/v2/Inventory/EthernetInterfaces?IPAddress=10.252.0.26"
 
 #### 3. Check X-Forwarded-For header
 
-**When behind proxy/load balancer:**
-```bash
-# Ensure X-Forwarded-For is passed through
-curl -H "X-Forwarded-For: 10.252.0.26" http://localhost:8080/meta-data
-```
+From a registered node, request `/meta-data` through the proxy. Check that
+`trusted_proxy_cidrs` covers the proxy peers and that the edge sets
+`X-Forwarded-For` from the observed client IP.
 
 **Proxy configuration examples:**
 
@@ -403,7 +401,8 @@ func main() {
 
 **Fetch rendered template:**
 ```bash
-curl -H "X-Forwarded-For: 10.252.0.26" http://localhost:8080/compute.yaml
+# Run from a node that belongs to the compute group.
+curl http://metadata-service:8080/compute.yaml
 ```
 
 **Check for:**
