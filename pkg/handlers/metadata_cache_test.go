@@ -257,3 +257,80 @@ func TestBootHandlersDistinguishUnavailableInventory(t *testing.T) {
 		})
 	}
 }
+
+func TestBootHandlersDistinguishAbsentSMDComponent(t *testing.T) {
+	const node = "x1000c0s0b0n0"
+	for _, tc := range []struct {
+		name            string
+		addressStatus   int
+		componentStatus int
+		groupStatus     int
+		want            map[string]int
+	}{
+		{
+			name:            "orphaned interface",
+			componentStatus: http.StatusNotFound,
+			groupStatus:     http.StatusNotFound,
+			want:            map[string]int{"/meta-data": http.StatusNotFound, "/vendor-data": http.StatusNotFound, "/compute.yaml": http.StatusNotFound},
+		},
+		{
+			name:            "component missing with group still present",
+			componentStatus: http.StatusNotFound,
+			want:            map[string]int{"/meta-data": http.StatusNotFound, "/compute.yaml": http.StatusNotFound},
+		},
+		{
+			name:        "SMD group service unavailable",
+			groupStatus: http.StatusInternalServerError,
+			want:        map[string]int{"/meta-data": http.StatusServiceUnavailable, "/vendor-data": http.StatusServiceUnavailable, "/compute.yaml": http.StatusServiceUnavailable},
+		},
+		{
+			name:          "inventory endpoint missing",
+			addressStatus: http.StatusNotFound,
+			want:          map[string]int{"/meta-data": http.StatusServiceUnavailable, "/vendor-data": http.StatusServiceUnavailable, "/compute.yaml": http.StatusServiceUnavailable},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				var status int
+				var body string
+				switch r.URL.Path {
+				case "/hsm/v2/Inventory/EthernetInterfaces":
+					status, body = tc.addressStatus, `[{"ComponentID":"x1000c0s0b0n0","IPAddresses":[{"IPAddress":"192.0.2.10"}]}]`
+				case "/hsm/v2/State/Components/" + node:
+					status, body = tc.componentStatus, `{"ID":"x1000c0s0b0n0"}`
+				case "/hsm/v2/memberships/" + node:
+					status, body = tc.groupStatus, `{"groupLabels":["compute"]}`
+				default:
+					t.Errorf("unexpected SMD path %s", r.URL.Path)
+					http.NotFound(w, r)
+					return
+				}
+				if status != 0 {
+					w.WriteHeader(status)
+					return
+				}
+				_, _ = io.WriteString(w, body)
+			}))
+			t.Cleanup(backend.Close)
+
+			service := smdclient.NewSMDIntegrationService(smdclient.NewHTTPClient(backend.URL, ""), smdclient.IntegrationOptions{})
+			store := &integrationStore{groupData: map[string]*cloudinitv1.Group{
+				"compute": {Spec: cloudinitv1.GroupSpec{Template: "#cloud-config\n{}\n"}},
+			}}
+			router := chi.NewRouter()
+			router.Get("/meta-data", handlers.MetaDataHandler(service, store))
+			router.Get("/vendor-data", handlers.VendorDataHandler(service, store))
+			router.Get(handlers.GroupUserDataRoute, handlers.GroupUserDataHandler(service, store))
+			for path, want := range tc.want {
+				req := httptest.NewRequest(http.MethodGet, path, nil)
+				req.RemoteAddr = "192.0.2.10:12345"
+				response := httptest.NewRecorder()
+				router.ServeHTTP(response, req)
+				if response.Code != want {
+					t.Errorf("%s returned %d: %s, want %d", path, response.Code, response.Body, want)
+				}
+			}
+		})
+	}
+}
