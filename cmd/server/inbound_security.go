@@ -22,6 +22,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/openchami/metadata-service/pkg/handlers"
 	"github.com/spf13/viper"
 )
 
@@ -151,7 +152,7 @@ func routeScope(method, path string) (scope string, classified bool) {
 	if read {
 		switch path {
 		case "/health", "/service/status", "/.well-known/api-catalog", "/docs", "/openapi.json",
-			"/meta-data", "/user-data", "/vendor-data", "/network-config", "/{group}.yaml":
+			"/meta-data", "/user-data", "/vendor-data", "/network-config", handlers.GroupUserDataRoute:
 			return "", true
 		}
 	}

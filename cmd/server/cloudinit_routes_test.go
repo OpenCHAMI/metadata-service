@@ -19,6 +19,7 @@ import (
 	fabricauid "github.com/openchami/fabrica/pkg/uid"
 	v1 "github.com/openchami/metadata-service/apis/cloud-init.openchami.io/v1"
 	"github.com/openchami/metadata-service/internal/storage"
+	"github.com/openchami/metadata-service/pkg/smdclient"
 )
 
 func initTestStorageBackend(t *testing.T) {
@@ -214,5 +215,49 @@ func TestRegisterCustomServerIntegrationsAllowsGeneratedCreateRoutes(t *testing.
 	}
 	if parsed.Format != fabricauid.FormatTypeID || parsed.Prefix != "clusterdefaults" {
 		t.Fatalf("expected TypeID UID with clusterdefaults prefix, got %q (format %s, prefix %q)", created.Metadata.UID, parsed.Format, parsed.Prefix)
+	}
+}
+
+func TestCloudInitRoutesFollowVendorDataIncludes(t *testing.T) {
+	initTestStorageBackend(t)
+	const (
+		node    = "x1000c0s0b0n0"
+		address = "192.0.2.10"
+		baseURL = "http://metadata.example/seed"
+	)
+	now := time.Now().UTC()
+	saveClusterDefaultsFixture(t, "clusterdefaults-test", "test", baseURL, now)
+	saveGroupFixture(t, "group-rack", "rack1.row2", "Rack group", "#cloud-config\nrack: 1\n", now)
+	saveGroupFixture(t, "group-compute", "compute", "Compute group", "#cloud-config\ncompute: true\n", now)
+
+	smd := smdclient.NewMockSMDClient()
+	smd.AddComponent(&smdclient.Component{ID: node, IP: address})
+	smd.AddGroupMembership(node, []string{"rack1.row2", "compute"})
+
+	router := chi.NewRouter()
+	router.Route("/seed", func(r chi.Router) {
+		RegisterCloudInitRoutes(r, smd, NewStorageAdapter())
+	})
+	get := func(target string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		req.RemoteAddr = address + ":12345"
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, req)
+		return response
+	}
+
+	vendor := get(baseURL + "/vendor-data")
+	lines := strings.Split(strings.TrimSpace(vendor.Body.String()), "\n")
+	if vendor.Code != http.StatusOK || len(lines) != 3 || lines[0] != "#include" {
+		t.Fatalf("vendor-data returned %d: %s", vendor.Code, vendor.Body)
+	}
+	for _, include := range lines[1:] {
+		response := get(include)
+		if response.Code != http.StatusOK || !strings.HasPrefix(response.Body.String(), "#cloud-config") {
+			t.Errorf("include %s returned %d: %s", include, response.Code, response.Body)
+		}
+	}
+	if response := get(baseURL + "/rack1.row2"); response.Code != http.StatusNotFound {
+		t.Errorf("non-YAML route returned %d, want 404", response.Code)
 	}
 }

@@ -321,7 +321,7 @@ func TestBootHandlersDistinguishAbsentSMDComponent(t *testing.T) {
 			router := chi.NewRouter()
 			router.Get("/meta-data", handlers.MetaDataHandler(service, store))
 			router.Get("/vendor-data", handlers.VendorDataHandler(service, store))
-			router.Get("/{group}.yaml", handlers.GroupUserDataHandler(service, store))
+			router.Get(handlers.GroupUserDataRoute, handlers.GroupUserDataHandler(service, store))
 			for path, want := range tc.want {
 				req := httptest.NewRequest(http.MethodGet, path, nil)
 				req.RemoteAddr = "192.0.2.10:12345"

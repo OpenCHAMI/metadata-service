@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/openchami/fabrica/pkg/fabrica"
@@ -547,10 +548,13 @@ func VendorDataHandler(smd smdclient.SMDClient, store Store) http.HandlerFunc {
 	}
 }
 
+// GroupUserDataRoute matches the full filename so group names can contain dots.
+const GroupUserDataRoute = `/{groupFile:[^/]+\.yaml}`
+
 // GroupUserDataHandler returns group-specific cloud-config with template rendering
 func GroupUserDataHandler(smd smdclient.SMDClient, store Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		groupName := chi.URLParam(r, "group")
+		groupName := strings.TrimSuffix(chi.URLParam(r, "groupFile"), ".yaml")
 
 		// Get component ID from requesting IP
 		ip := requestip.Client(r)
