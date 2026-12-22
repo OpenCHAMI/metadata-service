@@ -24,16 +24,16 @@ Flags used below can also be set in a config file (`--config`, default `/etc/met
 1. Start the server with the built-in mock SMD data:
 
 	 ```bash
-	 go run ./cmd/server serve --port 8888 --mock-smd --data-dir ./data
+	 go run ./cmd/server serve --host 127.0.0.1 --port 8888 --mock-smd --trusted-proxy-cidrs 127.0.0.1/32 --data-dir ./data
 	 ```
 
 2. Verify the service endpoints that work without any stored resources:
 
 	 ```bash
-	 curl http://localhost:8888/health
-	 curl -H "X-Forwarded-For: 10.252.0.26" http://localhost:8888/meta-data
-	 curl -H "X-Forwarded-For: 10.252.0.26" http://localhost:8888/user-data
-	 curl -H "X-Forwarded-For: 10.252.0.26" http://localhost:8888/network-config
+	 curl http://127.0.0.1:8888/health
+	 curl -H "X-Forwarded-For: 10.252.0.26" http://127.0.0.1:8888/meta-data
+	 curl -H "X-Forwarded-For: 10.252.0.26" http://127.0.0.1:8888/user-data
+	 curl -H "X-Forwarded-For: 10.252.0.26" http://127.0.0.1:8888/network-config
 	 ```
 
 3. Create the minimum resources needed for meaningful `vendor-data` and group template rendering. The generated client expects a full request object with both `metadata` and `spec`.
@@ -46,7 +46,7 @@ Flags used below can also be set in a config file (`--config`, default `/etc/met
 		 },
 		 "spec": {
 			 "description": "Local demo cluster defaults",
-			 "base_url": "http://localhost:8888",
+			 "base_url": "http://127.0.0.1:8888",
 			 "cloud_provider": "OpenCHAMI",
 			 "region": "lab",
 			 "availability_zone": "lab-a",
@@ -59,7 +59,7 @@ Flags used below can also be set in a config file (`--config`, default `/etc/met
 		 }
 	 }
 	 EOF
-	 go run ./cmd/client --server http://localhost:8888 clusterdefaults create --spec "$(cat /tmp/clusterdefaults.json)"
+	 go run ./cmd/client --server http://127.0.0.1:8888 clusterdefaults create --spec "$(cat /tmp/clusterdefaults.json)"
 
 	 cat > /tmp/compute-group.json <<'EOF'
 	 {
@@ -75,7 +75,7 @@ Flags used below can also be set in a config file (`--config`, default `/etc/met
 		 }
 	 }
 	 EOF
-	 go run ./cmd/client --server http://localhost:8888 group create --spec "$(cat /tmp/compute-group.json)"
+	 go run ./cmd/client --server http://127.0.0.1:8888 group create --spec "$(cat /tmp/compute-group.json)"
 
 	 cat > /tmp/green-group.json <<'EOF'
 	 {
@@ -91,15 +91,15 @@ Flags used below can also be set in a config file (`--config`, default `/etc/met
 		 }
 	 }
 	 EOF
-	 go run ./cmd/client --server http://localhost:8888 group create --spec "$(cat /tmp/green-group.json)"
+	 go run ./cmd/client --server http://127.0.0.1:8888 group create --spec "$(cat /tmp/green-group.json)"
 	 ```
 
 4. With those resources in place, fetch the include list and stored templates for the first mock node:
 
 	 ```bash
-	 curl -H "X-Forwarded-For: 10.252.0.26" http://localhost:8888/vendor-data
-	 curl -H "X-Forwarded-For: 10.252.0.26" http://localhost:8888/compute.yaml
-	 curl -H "X-Forwarded-For: 10.252.0.26" http://localhost:8888/green.yaml
+	 curl -H "X-Forwarded-For: 10.252.0.26" http://127.0.0.1:8888/vendor-data
+	 curl -H "X-Forwarded-For: 10.252.0.26" http://127.0.0.1:8888/compute.yaml
+	 curl -H "X-Forwarded-For: 10.252.0.26" http://127.0.0.1:8888/green.yaml
 	 ```
 
 Mock SMD nodes available by default
@@ -248,21 +248,20 @@ services:
 Enable the userspace WireGuard controller by passing a CIDR whose host address is the server address inside the VPN network.
 
 ```bash
-go run ./cmd/server/main.go serve --port 8888 --wireguard-server 100.97.0.1/16
+go run ./cmd/server serve --port 8888 --wireguard-server 100.97.0.1/16
 ```
 
-Bootstrap a peer with:
+From the enrolling host, send the bootstrap request directly to metadata-service:
 
 ```bash
 curl \
 	-X POST \
 	-H "Content-Type: application/json" \
-	-H "X-Forwarded-For: 10.252.0.26" \
 	-d '{"public_key":"REPLACE_WITH_BASE64_WIREGUARD_PUBLIC_KEY"}' \
-	http://localhost:8888/wg-init
+	http://metadata-service:8888/wg-init
 ```
 
-If you also pass `--wireguard-only`, the server will reject requests whose remote address is not inside the configured WireGuard CIDR.
+If you also pass `--wireguard-only`, protected API and cloud-init routes require a direct peer inside the configured WireGuard CIDR. The public routes (`/health`, `/service/status`, `/.well-known/api-catalog`, `/openapi.json`, `/docs`, and `/metrics`) are not covered; block them at the network or reverse proxy if they must stay private.
 
 ## Documentation
 

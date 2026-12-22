@@ -13,15 +13,15 @@ This service implements a NoCloud-style metadata server for cloud-init. It resol
 1. Start the server with mock SMD enabled explicitly:
 
    ```bash
-   go run ./cmd/server serve --port 8888 --mock-smd --data-dir ./data
+  go run ./cmd/server serve --host 127.0.0.1 --port 8888 --mock-smd --trusted-proxy-cidrs 127.0.0.1/32 --data-dir ./data
    ```
 
 2. Query the built-in mock nodes by HMN address through `X-Forwarded-For`:
 
    ```bash
-   curl -H "X-Forwarded-For: 10.252.0.26" http://localhost:8888/meta-data
-   curl -H "X-Forwarded-For: 10.252.0.26" http://localhost:8888/user-data
-   curl -H "X-Forwarded-For: 10.252.0.26" http://localhost:8888/network-config
+   curl -H "X-Forwarded-For: 10.252.0.26" http://127.0.0.1:8888/meta-data
+   curl -H "X-Forwarded-For: 10.252.0.26" http://127.0.0.1:8888/user-data
+   curl -H "X-Forwarded-For: 10.252.0.26" http://127.0.0.1:8888/network-config
    ```
 
 3. Create `ClusterDefaults` and `Group` resources before expecting useful `vendor-data` or `/{group}.yaml` responses. An SMD membership with no matching stored group still appears in `/meta-data` as an empty map. Only stored groups with a non-empty template contribute an include URL.
@@ -41,7 +41,7 @@ Mock nodes available by default
 Returns cloud-init metadata in YAML format.
 
 Current behavior
-- Resolves the node by request IP, honoring `X-Forwarded-For`
+- Resolves the node by request IP, accepting `X-Forwarded-For` from configured proxies
 - Prefers a stored WireGuard IP to component lookup before falling back to direct IP lookup
 - Prefers HMN data when choosing the boot IP and MAC for a component with multiple interfaces
 - Includes every group membership in `instance_data.v1.vendor_data.groups`, even if a group has no template
@@ -67,7 +67,7 @@ instance_data:
       - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKeyExample demo@example
     vendor_data:
       version: "1.0"
-      cloud_init_base_url: http://localhost:8888
+      cloud_init_base_url: http://127.0.0.1:8888
       cluster_name: testcluster
       nid: 1000
       role: compute
@@ -130,8 +130,8 @@ Example response after creating `compute` and `green` groups:
 
 ```yaml
 #include
-http://localhost:8888/compute.yaml
-http://localhost:8888/green.yaml
+http://127.0.0.1:8888/compute.yaml
+http://127.0.0.1:8888/green.yaml
 ```
 
 ### `/network-config`
@@ -218,7 +218,7 @@ write_files:
 With the mock server and cluster defaults from the README quick start, use the following as the `compute` group **in place of** the quick start's compute group. Run the commands from the repository root with `compute.yaml` in the current directory.
 
 ```bash
-server=http://localhost:8888
+server=http://127.0.0.1:8888
 jq -n --rawfile template compute.yaml '{
   metadata: {name: "compute"},
   spec: {
@@ -308,7 +308,7 @@ Group templates are stored as plain text and served to group members. There is n
 ## Identity Resolution
 
 For both cloud-init and network-config requests, the server determines the node by:
-1. Reading `X-Forwarded-For` if present, otherwise the request remote address.
+1. Resolving the direct connection address or the X-Forwarded-For chain from a configured proxy.
 2. Looking up a component by WireGuard-assigned IP if one exists.
 3. Falling back to a direct SMD IP lookup.
 4. Querying SMD for component data, group membership, and Ethernet interfaces.

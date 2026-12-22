@@ -24,11 +24,15 @@ func registerCustomServerIntegrations(serverCtx context.Context, r chi.Router) e
 	}
 
 	wgController := setupWireGuardController()
+	wireGuardOnly := viper.GetBool("wireguard_only")
+	if wireGuardOnly && wgController == nil {
+		return fmt.Errorf("wireguard_only requires a working WireGuard controller")
+	}
 
 	currentWGController = wgController
 	if wgController != nil {
 		r.Use(wireGuardControllerMiddleware(wgController))
-		if viper.GetBool("wireguard_only") {
+		if wireGuardOnly {
 			r.Use(wireGuardOnlyMiddleware(wgController))
 		}
 	}
