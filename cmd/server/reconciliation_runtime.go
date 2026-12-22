@@ -116,7 +116,33 @@ func (r *reconciliationRuntime) reconcileExistingResources(ctx context.Context) 
 		}
 	}
 
+	r.removePeersWithoutIntent(ctx)
 	return nil
+}
+
+// removePeersWithoutIntent removes the WireGuardPeer peers that the controller
+// restored from its state file but storage no longer has. Phone-home deletes
+// the stored peer at once and the device peer after a grace period, so a stop
+// in between leaves one behind that no later event would remove.
+func (r *reconciliationRuntime) removePeersWithoutIntent(ctx context.Context) {
+	if r.wireGuardController == nil {
+		return
+	}
+	for _, id := range r.wireGuardController.PeerIDs() {
+		if !strings.HasPrefix(id, "wireguardpeer") {
+			continue // not keyed by a resource UID
+		}
+		// Only a definite "not found" counts: a resource that cannot be read
+		// must not cost its node the tunnel.
+		if _, err := storage.LoadWireGuardPeer(ctx, id); !errors.Is(err, fabricaStorage.ErrNotFound) {
+			continue
+		}
+		if err := r.wireGuardPeerReconciler.Delete(ctx, id); err != nil {
+			log.Printf("Warning: failed to remove WireGuard peer %s, which has no stored resource: %v", id, err)
+			continue
+		}
+		log.Printf("Removed WireGuard peer %s, which has no stored resource", id)
+	}
 }
 
 func (r *reconciliationRuntime) handleResourceEvent(ctx context.Context, event events.Event) error {

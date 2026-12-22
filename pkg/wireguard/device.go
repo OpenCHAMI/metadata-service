@@ -87,14 +87,15 @@ func (d *Device) PrivateKeyValue() (string, error) {
 	return d.privateKey, nil
 }
 
-// AddPeer adds or updates a peer with an allowed IP and keepalive.
+// AddPeer adds or updates a peer with an allowed IP and keepalive. The allowed
+// IP replaces any the peer already had.
 // wireguard-go's IpcSet expects hex-encoded keys.
 func (d *Device) AddPeer(publicKey, allowedIP string) error {
 	raw, err := base64.StdEncoding.DecodeString(publicKey)
 	if err != nil {
 		return fmt.Errorf("decode public key: %w", err)
 	}
-	cfg := fmt.Sprintf("public_key=%s\nallowed_ip=%s\npersistent_keepalive_interval=25\n", hex.EncodeToString(raw), allowedIP)
+	cfg := fmt.Sprintf("public_key=%s\nreplace_allowed_ips=true\nallowed_ip=%s\npersistent_keepalive_interval=25\n", hex.EncodeToString(raw), allowedIP)
 	return d.WG.IpcSet(cfg)
 }
 

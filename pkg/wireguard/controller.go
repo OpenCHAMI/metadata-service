@@ -209,8 +209,8 @@ func (c *Controller) RemovePeerByID(peerID string) error {
 	if !ok {
 		return fmt.Errorf("peer not found: %s", peerID)
 	}
-	if err := c.Device.RemovePeer(peer.PublicKey); err != nil {
-		return fmt.Errorf("failed to remove peer: %w", err)
+	if err := c.removeDevicePeer(peerID, peer.PublicKey); err != nil {
+		return err
 	}
 	if ip := peerIP(peer); ip != nil && c.IPAllocator != nil {
 		_ = c.IPAllocator.Release(net.IPAddr{IP: ip})
@@ -219,6 +219,43 @@ func (c *Controller) RemovePeerByID(peerID string) error {
 
 	c.schedulePersist()
 	return nil
+}
+
+// removeDevicePeer takes id's peer off the device. The device knows peers only
+// by public key, so when a node has enrolled again with the same key, removing
+// the old peer would take the new one's tunnel down. The device then keeps the
+// key, set to the address of the peer that remains. Must be called with
+// PeersMutex held.
+func (c *Controller) removeDevicePeer(id, publicKey string) error {
+	for otherID, other := range c.Peers {
+		if otherID == id || other.PublicKey != publicKey {
+			continue
+		}
+		allowedIP := other.AllowedIP
+		if allowedIP == "" {
+			allowedIP = other.VPNIP + "/32"
+		}
+		if err := c.Device.AddPeer(publicKey, allowedIP); err != nil {
+			return fmt.Errorf("failed to keep peer %s: %w", otherID, err)
+		}
+		return nil
+	}
+	if err := c.Device.RemovePeer(publicKey); err != nil {
+		return fmt.Errorf("failed to remove peer: %w", err)
+	}
+	return nil
+}
+
+// PeerIDs returns the identifiers of all configured peers.
+func (c *Controller) PeerIDs() []string {
+	c.PeersMutex.RLock()
+	defer c.PeersMutex.RUnlock()
+
+	ids := make([]string, 0, len(c.Peers))
+	for id := range c.Peers {
+		ids = append(ids, id)
+	}
+	return ids
 }
 
 // GetPeerVPNIP returns the peer VPN IP for the provided peer identifier.
@@ -241,8 +278,8 @@ func (c *Controller) RemovePeer(clientIP string) error {
 	if !ok {
 		return fmt.Errorf("peer not found: %s", clientIP)
 	}
-	if err := c.Device.RemovePeer(peer.PublicKey); err != nil {
-		return fmt.Errorf("failed to remove peer: %w", err)
+	if err := c.removeDevicePeer(clientIP, peer.PublicKey); err != nil {
+		return err
 	}
 	_ = c.IPAllocator.Release(net.IPAddr{IP: net.ParseIP(peer.VPNIP)})
 	delete(c.Peers, clientIP)

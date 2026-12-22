@@ -100,6 +100,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   gone back through that peer's tunnel, so the node never received the 200.
   The peer is now removed 10 seconds after the reply
   ([#122](https://github.com/OpenCHAMI/metadata-service/issues/122))
+- Fixed WireGuard peers left behind when the service stops during those 10
+  seconds: a restored peer with no stored `WireGuardPeer` is removed at startup
+- Fixed a node that enrolls again with the same key during those 10 seconds
+  losing its new tunnel when its old peer is removed
 
 - Fixed the container image build failing with goreleaser 2.20 and later by
   building `linux/amd64` binaries for both the `v1` baseline and `v3`. The
