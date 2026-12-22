@@ -74,10 +74,6 @@ func normalizeBaseURL(baseURL string) string {
 
 // IDfromIP returns the component ID for a given IP address.
 func (c *HTTPClient) IDfromIP(ip string) (string, error) {
-	if id, ok := c.cache.getIDfromIP(ip); ok {
-		return id, nil
-	}
-
 	// SMD filters EthernetInterfaces by IPAddress and ignores keys it does
 	// not know, so also check the answer: only an interface that holds ip
 	// identifies the caller.
@@ -88,7 +84,7 @@ func (c *HTTPClient) IDfromIP(ip string) (string, error) {
 		return "", err
 	}
 	if strings.TrimSpace(string(body)) == "" {
-		return "", fmt.Errorf("no component found for IP %s", ip)
+		return "", fmt.Errorf("%w for IP %s", ErrComponentNotFound, ip)
 	}
 
 	var resp []compEthInterfaceV2
@@ -111,10 +107,9 @@ func (c *HTTPClient) IDfromIP(ip string) (string, error) {
 		}
 	}
 	if owner != "" {
-		c.cache.setIDfromIP(ip, owner)
 		return owner, nil
 	}
-	return "", fmt.Errorf("no component found for IP %s", ip)
+	return "", fmt.Errorf("%w for IP %s", ErrComponentNotFound, ip)
 }
 
 // IDfromWGIP returns the component ID for a given WireGuard IP address.
@@ -551,7 +546,6 @@ type smdCache struct {
 	components map[string]cachedComponent
 	ethIfaces  map[string]cachedEthernetIfaces
 	ethNICs    map[string]cachedEthernetNICs
-	ipToID     map[string]cachedID
 }
 
 type cachedComponent struct {
@@ -569,18 +563,12 @@ type cachedEthernetNICs struct {
 	expires time.Time
 }
 
-type cachedID struct {
-	value   string
-	expires time.Time
-}
-
 func newSMDCache(ttl time.Duration) *smdCache {
 	return &smdCache{
 		ttl:        ttl,
 		components: make(map[string]cachedComponent),
 		ethIfaces:  make(map[string]cachedEthernetIfaces),
 		ethNICs:    make(map[string]cachedEthernetNICs),
-		ipToID:     make(map[string]cachedID),
 	}
 }
 
@@ -643,20 +631,4 @@ func (c *smdCache) setEthernetNICs(id string, nics []EthernetNIC) {
 	copyNics := make([]EthernetNIC, len(nics))
 	copy(copyNics, nics)
 	c.ethNICs[id] = cachedEthernetNICs{value: copyNics, expires: time.Now().Add(c.ttl)}
-}
-
-func (c *smdCache) getIDfromIP(ip string) (string, bool) {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	entry, ok := c.ipToID[ip]
-	if !ok || time.Now().After(entry.expires) {
-		return "", false
-	}
-	return entry.value, true
-}
-
-func (c *smdCache) setIDfromIP(ip, id string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.ipToID[ip] = cachedID{value: id, expires: time.Now().Add(c.ttl)}
 }

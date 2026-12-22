@@ -228,3 +228,47 @@ func TestSMDIntegrationServiceResolvesNodeAddedAfterSync(t *testing.T) {
 		t.Fatalf("expected an unknown IP not to resolve, got %q", id)
 	}
 }
+
+func TestManagementAddressLookupUsesLatestInventory(t *testing.T) {
+	const (
+		address = "192.0.2.10"
+		node    = "x1000c0s0b0n0"
+	)
+	var present atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/hsm/v2/State/Components":
+			_, _ = w.Write([]byte(`{"Components":[]}`))
+		case "/hsm/v2/Inventory/ComponentEndpoints":
+			_, _ = w.Write([]byte(`{"ComponentEndpoints":[]}`))
+		case "/hsm/v2/Inventory/EthernetInterfaces":
+			var interfaces []compEthInterfaceV2
+			if present.Load() {
+				interfaces = []compEthInterfaceV2{{ComponentID: node, IPAddresses: []compEthIPMapping{{IPAddress: address}}}}
+			}
+			_ = json.NewEncoder(w).Encode(interfaces)
+		case "/hsm/v2/memberships":
+			_, _ = w.Write([]byte(`[]`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	service := NewSMDIntegrationService(NewHTTPClient(server.URL, ""), IntegrationOptions{SyncEnabled: true})
+	if err := service.syncOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	present.Store(true)
+	if id, err := service.IDfromIP(address); err != nil || id != node {
+		t.Fatalf("lookup returned %q, %v, want %q", id, err, node)
+	}
+	present.Store(false)
+	if err := service.syncOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if id, err := service.IDfromIP(address); id != "" || !errors.Is(err, ErrComponentNotFound) {
+		t.Fatalf("lookup returned %q, %v, want no owner in current inventory", id, err)
+	}
+}
