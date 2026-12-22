@@ -175,15 +175,35 @@ func registerWireGuardRoutes(r chi.Router, controller *wireguard.Controller, smd
 			}
 
 			if existing != nil {
+				// The delete event makes the reconciler remove the device
+				// peer, and this reply goes back through that peer's tunnel.
+				// Publish it only after a grace period, so the 200 is not
+				// dropped by a tunnel removed before it was sent.
+				uid, name := existing.Metadata.UID, existing.Metadata.Name
 				deleteMetadata := map[string]interface{}{"phoneHomeID": targetID}
-				if err := events.PublishResourceDeleted(r.Context(), "WireGuardPeer", existing.Metadata.UID, existing.Metadata.Name, deleteMetadata); err != nil {
-					log.Printf("Warning: failed to publish WireGuardPeer deleted event for %s: %v", existing.Metadata.UID, err)
-				}
+				schedulePhoneHomeRemoval(func() {
+					if err := publishWireGuardPeerDeleted(context.Background(), uid, name, deleteMetadata); err != nil {
+						log.Printf("Warning: failed to publish WireGuardPeer deleted event for %s: %v", uid, err)
+					}
+				})
 			}
 		}
 
 		w.WriteHeader(http.StatusOK)
 	})
+}
+
+// phoneHomeRemovalDelay is how long a phoned-home peer stays on the device
+// after its reply, so the reply can travel back through its tunnel.
+var phoneHomeRemovalDelay = 10 * time.Second
+
+// schedulePhoneHomeRemoval runs remove after phoneHomeRemovalDelay.
+var schedulePhoneHomeRemoval = func(remove func()) {
+	time.AfterFunc(phoneHomeRemovalDelay, remove)
+}
+
+var publishWireGuardPeerDeleted = func(ctx context.Context, uid, name string, metadata map[string]interface{}) error {
+	return events.PublishResourceDeleted(ctx, "WireGuardPeer", uid, name, metadata)
 }
 
 func writeWGInitResponse(w http.ResponseWriter, controller *wireguard.Controller, peerUID, vpnIP string) {
