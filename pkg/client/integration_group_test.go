@@ -52,7 +52,7 @@ func TestGroupTemplateValidation(t *testing.T) {
 		Metadata: fabrica.Metadata{Name: "test-bad"},
 		Spec: group.GroupSpec{
 			Template: badTemplate,
-			MetaData: map[string]string{"hostname": "test-host"},
+			MetaData: map[string]any{"hostname": "test-host"},
 		},
 	}
 	_, err := c.CreateGroup(ctx, reqBad)
@@ -64,7 +64,7 @@ func TestGroupTemplateValidation(t *testing.T) {
 		Metadata: fabrica.Metadata{Name: "test-good"},
 		Spec: group.GroupSpec{
 			Template: goodTemplate,
-			MetaData: map[string]string{"hostname": "test-host"},
+			MetaData: map[string]any{"hostname": "test-host"},
 		},
 	}
 	created, err := c.CreateGroup(ctx, reqGood)
@@ -83,7 +83,7 @@ func TestGroupTemplateValidation(t *testing.T) {
 			Metadata: fabrica.Metadata{Name: name},
 			Spec: group.GroupSpec{
 				Template: tmpl,
-				MetaData: map[string]string{"hostname": "bulk-host"},
+				MetaData: map[string]any{"hostname": "bulk-host"},
 			},
 		}
 		_, err := c.CreateGroup(ctx, req)

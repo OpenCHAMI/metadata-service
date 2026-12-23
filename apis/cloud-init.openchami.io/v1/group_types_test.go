@@ -21,7 +21,7 @@ role: "{{ ds.role }}"
 syslog: "{{ ds.vendor_data.groups.rack1.syslog_forwarder }}"
 note: "{{ custom_message }}"
 `,
-			MetaData: map[string]string{
+			MetaData: map[string]any{
 				"custom_message": "hello from test",
 			},
 		},

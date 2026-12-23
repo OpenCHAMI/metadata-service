@@ -252,6 +252,13 @@ Access custom keys from `Group.Spec.MetaData` directly by name:
 scheduler: {{ scheduler }}
 ```
 
+Values can be nested. They reach the node unchanged in `/meta-data`, under
+`instance_data.v1.vendor_data.groups.<group>`:
+```yaml
+# If the compute group's Group.Spec.MetaData = {"slurm": {"partition": "batch"}}
+partition: {{ ds.meta_data.instance_data.v1.vendor_data.groups['compute'].slurm.partition }}
+```
+
 ### Example Template
 
 ```yaml
@@ -334,7 +341,7 @@ Relevant fields from `InstanceInfo.Metadata`
 Relevant fields from `Group.Spec`
 - `description`
 - `template`
-- `metaData`
+- `metaData` - map of names to strings, numbers, booleans, lists or nested maps
 - `osVersion`
 
 Group templates are stored and rendered as plain text. There is no `templateEncoding` field in the current API.

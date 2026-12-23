@@ -50,6 +50,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Group `metaData` values can be nested maps, lists, numbers and booleans, not only
+  strings. `/meta-data` passes them through unchanged. Go programs that use
+  `GroupSpec.MetaData` must change its type to `map[string]any`
+  ([#104](https://github.com/OpenCHAMI/metadata-service/issues/104))
 - Upgraded Fabrica from v0.4.10 to v0.4.17 and Go to 1.27.5
 - Generated clients can supply an `If-Match` value for conditional writes.
   Fabrica normalizes resource timestamps to microseconds. Clients should
