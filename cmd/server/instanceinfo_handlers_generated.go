@@ -228,15 +228,11 @@ func UpdateInstanceInfo(w http.ResponseWriter, r *http.Request) {
 		if instanceInfo.Metadata.Labels == nil {
 			instanceInfo.Metadata.Labels = make(map[string]string)
 		}
-		for k, v := range req.Labels {
-			instanceInfo.Metadata.Labels[k] = v
-		}
+		instanceInfo.Metadata.Labels = req.Metadata.Labels
 		if instanceInfo.Metadata.Annotations == nil {
 			instanceInfo.Metadata.Annotations = make(map[string]string)
 		}
-		for k, v := range req.Annotations {
-			instanceInfo.Metadata.Annotations[k] = v
-		}
+		instanceInfo.Metadata.Annotations = req.Metadata.Annotations
 
 		// Update timestamp
 		instanceInfo.Metadata.UpdatedAt = resourceTimestamp()
