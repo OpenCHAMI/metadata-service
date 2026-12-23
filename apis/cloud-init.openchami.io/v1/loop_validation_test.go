@@ -104,6 +104,10 @@ func TestGroupValidateLoopScope(t *testing.T) {
 			required: []string{"ds", "ds.hostname"},
 		},
 		{
+			name:     "boolean and none literals in assignments are not paths",
+			template: `{% set enabled = true %}{{ enabled }}{% with disabled = False, unset = none %}{{ disabled }} {{ unset }}{% endwith %}{{ None }}`,
+		},
+		{
 			name:     "loop builtin is local within the body",
 			template: `{% for iface in ds.interfaces %}{{ loop.index }} {{ iface.name }}{% endfor %}`,
 			required: []string{"ds", "ds.interfaces"},

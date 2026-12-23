@@ -195,6 +195,10 @@ func changeTemplateBindings(bindings map[string]int, targets []string, delta int
 }
 
 func addTemplateVariable(variables map[string]struct{}, bindings map[string]int, path string) {
+	switch path {
+	case "true", "false", "none", "True", "False", "None":
+		return
+	}
 	if !templatePathPattern.MatchString(path) {
 		return
 	}
