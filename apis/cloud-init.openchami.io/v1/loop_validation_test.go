@@ -171,6 +171,12 @@ func TestGroupValidateLoopScope(t *testing.T) {
 			missing:  "hidden.name",
 		},
 		{
+			name:     "a mismatched inner block does not leak an ended loop binding",
+			template: `{% for iface in ds.interfaces %}{% if iface.enabled %}{% endfor %}{{ iface.ip }}`,
+			required: []string{"ds", "ds.interfaces", "iface", "iface.ip"},
+			missing:  "iface.ip",
+		},
+		{
 			name:     "raw region accepts unmatched template delimiters",
 			template: `{% raw %}{{ incomplete {% for fake in absent %}{% endraw %}{{ ds.hostname }}`,
 			required: []string{"ds", "ds.hostname"},

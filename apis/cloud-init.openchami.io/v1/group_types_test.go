@@ -199,14 +199,15 @@ custom_var: {{ my_custom_value }}
 func TestGroupValidateNestedLoopVariables(t *testing.T) {
 	t.Parallel()
 
-	// Test the exact template pattern from the error report:
-	// {% for iface in ds.interfaces %} ... {% for ip_info in iface.IPAddresses %}
-	// Loop variables (iface, ip_info) and their properties should be excluded
+	// Exercise the reported nested-loop pattern on the versioned NoCloud
+	// interface path, using the field names metadata-service sends.
+	const interfacesPath = "ds.meta_data.instance_data.v1.vendor_data.interfaces"
 	group := &Group{
 		Spec: GroupSpec{
-			Template: `#cloud-config
+			Template: `## template: jinja
+#cloud-config
 write_files:
-{% for iface in ds.interfaces %}
+{% for iface in ds.meta_data.instance_data.v1.vendor_data.interfaces %}
   {% for ip_info in iface.ip_addresses %}
     {% if "10.22." in ip_info.ip %}
   - path: /etc/NetworkManager/system-connections/ibp22s0.nmconnection
@@ -230,10 +231,6 @@ write_files:
 		},
 	}
 
-	// This should pass because:
-	// - ds.interfaces is a built-in datasource path
-	// - iface and ip_info are loop variables
-	// - iface.ip_addresses and ip_info.ip are properties of loop variables
 	if err := group.Validate(context.Background()); err != nil {
 		t.Fatalf("Validate() should succeed for nested loop template, got error: %v", err)
 	}
@@ -254,8 +251,7 @@ write_files:
 		}
 	}
 
-	// ds.interfaces should be in required list (it exists in sampleMetadata)
-	if !required["ds.interfaces"] {
-		t.Fatalf("expected required variables to contain %q, got %v", "ds.interfaces", group.Status.RequiredVariables)
+	if !required[interfacesPath] {
+		t.Fatalf("expected required variables to contain %q, got %v", interfacesPath, group.Status.RequiredVariables)
 	}
 }

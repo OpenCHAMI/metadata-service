@@ -31,6 +31,7 @@ type templateBlock struct {
 // Filters, calls, indexing, compound expressions, and other Jinja block scopes are not parsed.
 func extractTemplateVariables(tmpl string) []string {
 	var blocks []templateBlock
+	openBlocks := make(map[string]int)
 	variables := make(map[string]struct{})
 	bindings := make(map[string]int)
 	for rest := tmpl; rest != ""; {
@@ -72,6 +73,7 @@ func extractTemplateVariables(tmpl string) []string {
 			targets = append(targets, "loop")
 			changeTemplateBindings(bindings, targets, 1)
 			blocks = append(blocks, templateBlock{kind: "for", targets: targets})
+			openBlocks["for"]++
 			continue
 		}
 		keyword := content
@@ -83,6 +85,7 @@ func extractTemplateVariables(tmpl string) []string {
 		switch keyword {
 		case "if":
 			blocks = append(blocks, templateBlock{kind: "if"})
+			openBlocks["if"]++
 		case "set":
 			if match := templateSetPattern.FindStringSubmatch(content); match != nil {
 				addTemplateVariable(variables, bindings, strings.TrimSpace(match[2]))
@@ -115,6 +118,7 @@ func extractTemplateVariables(tmpl string) []string {
 			}
 			changeTemplateBindings(bindings, targets, 1)
 			blocks = append(blocks, templateBlock{kind: keyword, targets: targets})
+			openBlocks[keyword]++
 		case "else":
 			if len(blocks) > 0 {
 				block := &blocks[len(blocks)-1]
@@ -124,10 +128,20 @@ func extractTemplateVariables(tmpl string) []string {
 				}
 			}
 		case "endif", "endfor", "endwith", "endmacro":
-			if len(blocks) > 0 && "end"+blocks[len(blocks)-1].kind == keyword {
+			kind := strings.TrimPrefix(keyword, "end")
+			if openBlocks[kind] == 0 {
+				continue
+			}
+			// Recover to the matching opener so a mismatched inner block
+			// cannot keep an ended scope's variables in the rest of the scan.
+			for len(blocks) > 0 {
 				block := blocks[len(blocks)-1]
 				changeTemplateBindings(bindings, block.targets, -1)
+				openBlocks[block.kind]--
 				blocks = blocks[:len(blocks)-1]
+				if block.kind == kind {
+					break
+				}
 			}
 		}
 	}
