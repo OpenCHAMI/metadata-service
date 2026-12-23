@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -498,11 +499,20 @@ func NetworkConfigHandler(smd smdclient.SMDClient, store Store) http.HandlerFunc
 		// Build config array from interfaces
 		configItems := make([]any, 0)
 		for _, iface := range interfacesArray {
+			mac := iface["mac"]
 			configItem := map[string]any{
-				"type":        "physical",
 				"name":        iface["name"],
-				"mac_address": iface["mac"],
+				"mac_address": mac,
 			}
+			ifaceType := "physical"
+			hw, _ := net.ParseMAC(mac.(string))
+			if len(hw) == 20 {
+				ifaceType = "infiniband"
+				// Set empty mtu to avoid None set in cloud-init which will
+				// allow datagram code path in NetworkManager for cloud-init
+				configItem["mtu"] = ""
+			}
+			configItem["type"] = ifaceType
 
 			// Add subnets with static IP if available
 			if ip, ok := iface["ip"].(string); ok {
