@@ -110,6 +110,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   container image publishes `v1` as `linux/amd64` and `v3` as
   `linux/amd64/v3`, and release archives for `v3` carry a `_v3` suffix
   ([#71](https://github.com/OpenCHAMI/metadata-service/issues/71))
+- `/network-config` no longer includes a `description` for each interface, which
+  cloud-init's schema check rejected
+  ([#107](https://github.com/OpenCHAMI/metadata-service/issues/107))
 - `go build ./...` and `go vet ./...` failed because the root `doc.go` declared
   `package main` without a `main` function
 - `cmd/server/main.go` no longer carries a "Code generated ... DO NOT EDIT"

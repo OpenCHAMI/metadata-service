@@ -440,7 +440,6 @@ func NetworkConfigHandler(smd smdclient.SMDClient, store Store) http.HandlerFunc
 				"type":        "physical",
 				"name":        iface["name"],
 				"mac_address": iface["mac"],
-				"description": iface["description"],
 			}
 
 			// Add subnets with static IP if available
