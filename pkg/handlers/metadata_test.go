@@ -1511,6 +1511,23 @@ func TestNetworkConfigHandler(t *testing.T) {
 
 	rendered := string(body)
 
+	// cloud-init's network-config v1 schema allows no other keys here
+	var parsed struct {
+		Config []map[string]any `yaml:"config"`
+	}
+	if err := yaml.Unmarshal(body, &parsed); err != nil {
+		t.Fatalf("Failed to parse network-config: %v", err)
+	}
+	for _, item := range parsed.Config {
+		for key := range item {
+			switch key {
+			case "type", "name", "mac_address", "mtu", "subnets", "accept-ra":
+			default:
+				t.Errorf("Key %q is not in cloud-init's schema for a physical interface", key)
+			}
+		}
+	}
+
 	// Verify network-config structure
 	if !strings.Contains(rendered, "version: 1") {
 		t.Error("Expected network-config version 1 in output")

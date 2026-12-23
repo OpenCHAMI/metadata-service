@@ -161,7 +161,8 @@ configuration can prevent cloud-init from applying group configuration.
 
 Current behavior
 - Emits one `physical` config item per discovered interface
-- Uses the interface MAC, description, and IP from SMD
+- Uses the interface MAC and IP from SMD. The description is left out, because
+  cloud-init's network-config v1 schema doesn't allow it
 - Emits static subnet entries using the discovered address with a `/24` mask
 - Returns `version: 1` with an empty `config` list when no interface data is available
 
@@ -173,14 +174,12 @@ config:
   - type: physical
     name: eth0
     mac_address: b4:2e:99:be:1a:6d
-    description: Node Management Network
     subnets:
       - type: static
         address: 10.252.0.26/24
   - type: physical
     name: eth1
     mac_address: b4:2e:99:be:1a:6e
-    description: High Speed Network
     subnets:
       - type: static
         address: 10.100.0.26/24
