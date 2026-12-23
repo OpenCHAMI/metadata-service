@@ -26,10 +26,11 @@ type Group struct {
 
 // GroupSpec defines the desired state of Group.
 type GroupSpec struct { //nolint: revive
-	Description string            `json:"description,omitempty" yaml:"description,omitempty"`
-	Template    string            `json:"template" yaml:"template" validate:"required"`
-	MetaData    map[string]string `json:"metaData,omitempty" yaml:"metaData,omitempty"`
-	OSVersion   string            `json:"osVersion,omitempty" yaml:"osVersion,omitempty"`
+	Description string `json:"description,omitempty" yaml:"description,omitempty"`
+	Template    string `json:"template" yaml:"template" validate:"required"`
+	// MetaData values can be strings, numbers, booleans, lists or nested maps.
+	MetaData  map[string]any `json:"metaData,omitempty" yaml:"metaData,omitempty"`
+	OSVersion string         `json:"osVersion,omitempty" yaml:"osVersion,omitempty"`
 }
 
 // GroupStatus defines the observed state of Group.
@@ -73,7 +74,7 @@ func (r *Group) GetUID() string {
 }
 
 // MergeMetadata combines default and group metadata.
-func MergeMetadata(defaultMeta map[string]any, groupMeta map[string]string) map[string]interface{} {
+func MergeMetadata(defaultMeta map[string]any, groupMeta map[string]any) map[string]interface{} {
 	merged := make(map[string]interface{})
 	for k, v := range defaultMeta {
 		merged[k] = v

@@ -113,7 +113,7 @@ func TestMetaDataHandler(t *testing.T) {
 				Spec: group.GroupSpec{
 					Description: "Compute nodes",
 					Template:    "#cloud-config\npackages:\n  - git\n",
-					MetaData: map[string]string{
+					MetaData: map[string]any{
 						"custom_key": "custom_value",
 					},
 				},
@@ -623,7 +623,7 @@ func TestGroupUserDataHandler(t *testing.T) {
 hostname: {{ ds.hostname }}
 fqdn: {{ ds.hostname }}.testcluster.local
 `,
-					MetaData: map[string]string{},
+					MetaData: map[string]any{},
 				},
 			},
 		},
@@ -1387,7 +1387,7 @@ network:
         - type: static
           address: {{ iface.ip }}/24
 {% endfor %}`,
-					MetaData: map[string]string{},
+					MetaData: map[string]any{},
 				},
 			},
 		},

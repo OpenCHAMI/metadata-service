@@ -7,6 +7,7 @@ package handlers
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -257,7 +258,7 @@ func generateMetaData(smd smdclient.SMDClient, component *smdclient.Component, g
 
 			groupMeta["description"] = groupData.Spec.Description
 			for k, v := range groupData.Spec.MetaData {
-				groupMeta[k] = v
+				groupMeta[k] = wholeNumbers(v)
 			}
 			instanceData.V1.VendorData.Groups[groupName] = groupMeta
 		}
@@ -270,6 +271,32 @@ func generateMetaData(smd smdclient.SMDClient, component *smdclient.Component, g
 
 	metadata.InstanceData = instanceData
 	return metadata
+}
+
+// wholeNumbers returns v with every whole float64 in it as an int64. Stored
+// resources are JSON, which decodes all numbers to float64, and YAML would then
+// write 1000000 as 1e+06, which cloud-init reads as a string.
+func wholeNumbers(v any) any {
+	switch typed := v.(type) {
+	case float64:
+		const maxExact = 1 << 53
+		if typed == math.Trunc(typed) && math.Abs(typed) <= maxExact {
+			return int64(typed)
+		}
+	case []any:
+		out := make([]any, len(typed))
+		for i := range typed {
+			out[i] = wholeNumbers(typed[i])
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(typed))
+		for k := range typed {
+			out[k] = wholeNumbers(typed[k])
+		}
+		return out
+	}
+	return v
 }
 
 func buildTemplateContext(metadata MetaData) map[string]any {
@@ -644,7 +671,7 @@ func GroupUserDataHandler(smd smdclient.SMDClient, store Store) http.HandlerFunc
 		metadata := generateMetaData(smd, component, groups, bootIP, bootMAC, store)
 		merged := buildTemplateContext(metadata)
 		for k, v := range groupData.Spec.MetaData {
-			merged[k] = v
+			merged[k] = wholeNumbers(v)
 		}
 
 		w.Header().Set("Content-Type", "text/cloud-config")

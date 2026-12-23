@@ -76,7 +76,7 @@ func newIntegrationServer(t *testing.T) (*httptest.Server, *smdclient.MockSMDCli
 				Spec: cloudinitv1.GroupSpec{
 					Description: "Compute nodes",
 					Template:    "#cloud-config\npackages:\n  - git\n",
-					MetaData: map[string]string{
+					MetaData: map[string]any{
 						"custom_key": "custom_value",
 					},
 				},
@@ -91,7 +91,7 @@ func newIntegrationServer(t *testing.T) (*httptest.Server, *smdclient.MockSMDCli
 				Spec: cloudinitv1.GroupSpec{
 					Description: "Rack 1 metadata only",
 					Template:    "",
-					MetaData: map[string]string{
+					MetaData: map[string]any{
 						"syslog_forwarder": "syslog.rack1.local",
 					},
 				},
