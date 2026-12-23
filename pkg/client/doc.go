@@ -64,7 +64,7 @@ Usage Example
 	        Name: "compute",
 	        Spec: client.GroupSpec{
 	            Template: "#cloud-config\npackages:\n  - gcc",
-	            MetaData: map[string]string{
+	            MetaData: map[string]any{
 	                "role": "compute",
 	            },
 	        },

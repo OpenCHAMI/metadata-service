@@ -8,7 +8,9 @@ import (
 	"encoding/base64"
 	"fmt"
 	"net"
+	"strings"
 	"sync"
+	"time"
 
 	"golang.org/x/crypto/curve25519"
 )
@@ -28,6 +30,17 @@ type Controller struct {
 	PeersMutex  sync.RWMutex
 	IPAllocator *IPAllocator
 	Persistence *Persistence
+
+	// persistence writer: changes mark the state dirty and one background
+	// goroutine writes it, outside PeersMutex, coalescing bursts.
+	persistOnce   sync.Once
+	persistKick   chan struct{}
+	persistDone   chan struct{}
+	persistMu     sync.Mutex
+	persistQueued int // changes not yet written
+	// persistDebounce is how long the writer waits after a change before it
+	// writes, so a burst of peer changes becomes one write (default 200ms).
+	persistDebounce time.Duration
 }
 
 // PeerState tracks the configured state for a peer.
@@ -141,12 +154,7 @@ func (c *Controller) AddPeer(clientIP, publicKey string) (string, error) {
 
 	c.Peers[clientIP] = PeerState{PublicKey: publicKey, VPNIP: vpnIP, ClientIP: clientIP}
 
-	// Persist state after adding peer
-	if c.Persistence != nil {
-		if err := c.persistState(); err != nil {
-			fmt.Printf("Warning: failed to persist controller state: %v\n", err)
-		}
-	}
+	c.schedulePersist()
 
 	return vpnIP, nil
 }
@@ -169,12 +177,7 @@ func (c *Controller) UpsertPeer(peerID, publicKey, allowedIP string) error {
 		}
 		c.Peers[peerID] = PeerState{PublicKey: publicKey, AllowedIP: allowedIP, VPNIP: peer.VPNIP, ClientIP: peer.ClientIP}
 
-		// Persist state after updating peer
-		if c.Persistence != nil {
-			if err := c.persistState(); err != nil {
-				fmt.Printf("Warning: failed to persist controller state: %v\n", err)
-			}
-		}
+		c.schedulePersist()
 		return nil
 	}
 
@@ -186,15 +189,15 @@ func (c *Controller) UpsertPeer(peerID, publicKey, allowedIP string) error {
 	vpn := ""
 	if ip != nil {
 		vpn = ip.String()
+		// Keep the allocator in step with configured peers; reserving an
+		// address /wg-init already allocated is a no-op.
+		if c.IPAllocator != nil {
+			_ = c.IPAllocator.Reserve(net.IPAddr{IP: ip})
+		}
 	}
 	c.Peers[peerID] = PeerState{PublicKey: publicKey, AllowedIP: allowedIP, VPNIP: vpn, ClientIP: peerID}
 
-	// Persist state after adding peer
-	if c.Persistence != nil {
-		if err := c.persistState(); err != nil {
-			fmt.Printf("Warning: failed to persist controller state: %v\n", err)
-		}
-	}
+	c.schedulePersist()
 	return nil
 }
 
@@ -206,18 +209,53 @@ func (c *Controller) RemovePeerByID(peerID string) error {
 	if !ok {
 		return fmt.Errorf("peer not found: %s", peerID)
 	}
-	if err := c.Device.RemovePeer(peer.PublicKey); err != nil {
-		return fmt.Errorf("failed to remove peer: %w", err)
+	if err := c.removeDevicePeer(peerID, peer.PublicKey); err != nil {
+		return err
+	}
+	if ip := peerIP(peer); ip != nil && c.IPAllocator != nil {
+		_ = c.IPAllocator.Release(net.IPAddr{IP: ip})
 	}
 	delete(c.Peers, peerID)
 
-	// Persist state after removing peer
-	if c.Persistence != nil {
-		if err := c.persistState(); err != nil {
-			fmt.Printf("Warning: failed to persist controller state: %v\n", err)
+	c.schedulePersist()
+	return nil
+}
+
+// removeDevicePeer takes id's peer off the device. The device knows peers only
+// by public key, so when a node has enrolled again with the same key, removing
+// the old peer would take the new one's tunnel down. The device then keeps the
+// key, set to the address of the peer that remains. Must be called with
+// PeersMutex held.
+func (c *Controller) removeDevicePeer(id, publicKey string) error {
+	for otherID, other := range c.Peers {
+		if otherID == id || other.PublicKey != publicKey {
+			continue
 		}
+		allowedIP := other.AllowedIP
+		if allowedIP == "" {
+			allowedIP = other.VPNIP + "/32"
+		}
+		if err := c.Device.AddPeer(publicKey, allowedIP); err != nil {
+			return fmt.Errorf("failed to keep peer %s: %w", otherID, err)
+		}
+		return nil
+	}
+	if err := c.Device.RemovePeer(publicKey); err != nil {
+		return fmt.Errorf("failed to remove peer: %w", err)
 	}
 	return nil
+}
+
+// PeerIDs returns the identifiers of all configured peers.
+func (c *Controller) PeerIDs() []string {
+	c.PeersMutex.RLock()
+	defer c.PeersMutex.RUnlock()
+
+	ids := make([]string, 0, len(c.Peers))
+	for id := range c.Peers {
+		ids = append(ids, id)
+	}
+	return ids
 }
 
 // GetPeerVPNIP returns the peer VPN IP for the provided peer identifier.
@@ -240,18 +278,13 @@ func (c *Controller) RemovePeer(clientIP string) error {
 	if !ok {
 		return fmt.Errorf("peer not found: %s", clientIP)
 	}
-	if err := c.Device.RemovePeer(peer.PublicKey); err != nil {
-		return fmt.Errorf("failed to remove peer: %w", err)
+	if err := c.removeDevicePeer(clientIP, peer.PublicKey); err != nil {
+		return err
 	}
 	_ = c.IPAllocator.Release(net.IPAddr{IP: net.ParseIP(peer.VPNIP)})
 	delete(c.Peers, clientIP)
 
-	// Persist state after removing peer
-	if c.Persistence != nil {
-		if err := c.persistState(); err != nil {
-			fmt.Printf("Warning: failed to persist controller state: %v\n", err)
-		}
-	}
+	c.schedulePersist()
 	return nil
 }
 
@@ -265,6 +298,22 @@ func (c *Controller) ListenPort() int { return c.Device.ListenPortValue() }
 func (c *Controller) ServerIPString() string { return c.ServerIP.String() }
 
 // generateKeypair creates base64-encoded private and public keys compatible with wireguard-go IPC
+// NormalizePublicKey decodes a WireGuard public key and returns canonical base64.
+func NormalizePublicKey(publicKey string) (string, error) {
+	trimmed := strings.TrimSpace(publicKey)
+	if trimmed == "" {
+		return "", fmt.Errorf("public_key is required")
+	}
+	decoded, err := base64.StdEncoding.DecodeString(trimmed)
+	if err != nil {
+		return "", fmt.Errorf("public_key must be valid base64")
+	}
+	if len(decoded) != 32 {
+		return "", fmt.Errorf("public_key must decode to 32 bytes")
+	}
+	return base64.StdEncoding.EncodeToString(decoded), nil
+}
+
 func generateKeypair() (private string, public string, err error) {
 	// WireGuard keys are 32 bytes; encode base64
 	privBytes := make([]byte, 32)
@@ -292,16 +341,90 @@ func derivePublicKey(private string) (string, error) {
 	return base64.StdEncoding.EncodeToString(pubBytes), nil
 }
 
-// persistState serializes the current controller state to the persistence layer.
-// Must be called with PeersMutex held.
-func (c *Controller) persistState() error {
+// peerIP is the peer's tunnel address, from VPNIP or else AllowedIP.
+func peerIP(p PeerState) net.IP {
+	if ip := net.ParseIP(p.VPNIP); ip != nil {
+		return ip
+	}
+	if ip, _, err := net.ParseCIDR(p.AllowedIP); err == nil {
+		return ip
+	}
+	return nil
+}
+
+// schedulePersist records that the state changed and wakes the writer. It
+// never blocks and never does I/O, so it is safe with PeersMutex held.
+func (c *Controller) schedulePersist() {
+	if c.Persistence == nil {
+		return
+	}
+	c.persistOnce.Do(func() {
+		c.persistKick = make(chan struct{}, 1)
+		c.persistDone = make(chan struct{}, 1)
+		go c.persistLoop()
+	})
+	c.persistMu.Lock()
+	c.persistQueued++
+	c.persistMu.Unlock()
+	select {
+	case c.persistKick <- struct{}{}:
+	default:
+	}
+}
+
+func (c *Controller) persistLoop() {
+	wait := c.persistDebounce
+	if wait <= 0 {
+		wait = 200 * time.Millisecond
+	}
+	for range c.persistKick {
+		time.Sleep(wait)
+		c.persistMu.Lock()
+		n := c.persistQueued
+		c.persistQueued = 0
+		c.persistMu.Unlock()
+		if n == 0 {
+			continue
+		}
+		c.PeersMutex.RLock()
+		state, err := c.snapshotState()
+		c.PeersMutex.RUnlock()
+		if err == nil {
+			err = c.Persistence.Save(state)
+		}
+		if err != nil {
+			fmt.Printf("Warning: failed to persist controller state: %v\n", err)
+		}
+		select {
+		case c.persistDone <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// FlushPersist writes any pending state change now, outside PeersMutex.
+func (c *Controller) FlushPersist() error {
 	if c.Persistence == nil {
 		return nil
 	}
+	c.persistMu.Lock()
+	c.persistQueued = 0
+	c.persistMu.Unlock()
+	c.PeersMutex.RLock()
+	state, err := c.snapshotState()
+	c.PeersMutex.RUnlock()
+	if err != nil {
+		return err
+	}
+	return c.Persistence.Save(state)
+}
 
+// snapshotState builds the serializable state. Must be called with
+// PeersMutex held (read or write).
+func (c *Controller) snapshotState() (*ControllerState, error) {
 	privKey, err := c.Device.PrivateKeyValue()
 	if err != nil {
-		return fmt.Errorf("get private key: %w", err)
+		return nil, fmt.Errorf("get private key: %w", err)
 	}
 
 	// Collect all peers for serialization
@@ -325,7 +448,7 @@ func (c *Controller) persistState() error {
 		Peers:        peers,
 	}
 
-	return c.Persistence.Save(state)
+	return state, nil
 }
 
 // reconstructPeersFromState restores peers from persisted state.

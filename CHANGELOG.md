@@ -13,19 +13,141 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Before Deploying
+
+- Back up the data directory and plan to roll forward. New resources get
+  TypeID UIDs (for example `group_01m738…`) as soon as the upgraded service
+  creates them, and no setting disables this. Fabrica does not consider binaries
+  without dual-format UID parsing safe rollback targets once TypeIDs are stored.
+- **`/metrics` is public by default.** When metrics are built in, the main
+  port serves them without authentication. Set `enable_metrics: false` to
+  disable the endpoint on both listeners.
+  `wireguard_only` does not cover it: `/metrics` sits with the public routes
+  (`/health`, `/service/status`, `/.well-known/api-catalog`, `/openapi.json`,
+  `/docs`), which skip the WireGuard check. To require authenticated scraping,
+  configure authentication for `/metrics` at the reverse proxy and give
+  Prometheus a dedicated scraper credential. Restrict direct access to the
+  backend listeners so scrapes cannot bypass that policy.
+- **Metric names changed** from `main_http_*` to `metadata_service_http_*`.
+  Update dashboards and alerts, or they will stop matching.
+- Clients that create resources without a `spec` must send one; a missing or
+  `null` `spec` now returns HTTP 400.
+- When creating resources with the standalone generated CLI, pass the full
+  request envelope, including `metadata` and `spec`, to `--spec` or stdin.
+  Use `metadata.name` to name a group.
+- Treat UIDs as opaque strings.
+
+### Added
+
+- Public `GET /service/status` endpoint backed by SMD readiness
+  (`initializing` until the first SMD sync completes, `down` for other SMD or
+  TokenSmith failures, `ok` otherwise)
+- Public RFC 9727 API catalog at `GET`/`HEAD /.well-known/api-catalog`
+- Phone-home reports without WireGuard, emitted as bounded JSON CloudEvents to
+  stdout and the existing event bus; no notification store or query API (#68).
+- Correlated WireGuard shutdown-result events distinguish removal, an already
+  absent peer, controller failure, and disabled-controller skips.
+
+### Changed
+
+- Group `metaData` values can be nested maps, lists, numbers and booleans, not only
+  strings. `/meta-data` passes them through unchanged. Go programs that use
+  `GroupSpec.MetaData` must change its type to `map[string]any`
+  ([#104](https://github.com/OpenCHAMI/metadata-service/issues/104))
+- Upgraded Fabrica from v0.4.10 to v0.4.17 and Go to 1.27.5
+- Generated clients can supply an `If-Match` value for conditional writes.
+  Fabrica normalizes resource timestamps to microseconds. Clients should
+  refresh cached ETags after an upgrade before resuming conditional writes.
+- Adopted Fabrica's generated feature loader: storage, event bus, and metrics
+  startup now live in generated `cmd/server/features_generated.go`, so
+  `.fabrica.yaml` feature changes no longer require editing `main.go`.
+  Commit `cmd/server/features_manifest_generated.json` with generated code
+- The WireGuard peer reconciler now subscribes to the generated event bus
+  instead of starting its own. Event type prefix (`io.fabrica`), source
+  (`metadata-service`), and condition prefix are unchanged; set
+  `event_type_prefix` to override the prefix
+- Prometheus metrics are selected at build time by `.fabrica.yaml`, use the
+  `metadata_service` namespace, and are served at `/metrics` on the main
+  port by default. `enable_metrics: true` also starts the dedicated listener
+  on `metrics_port`.
+- Resource creation via the generated API now issues TypeID/UUIDv7 UIDs.
+  Existing legacy UIDs are never rewritten and remain fully usable
+- `/wg-init` now assigns TypeID UIDs (`wireguardpeer_…`) to new WireGuard
+  peers and finds existing peers by public key instead of by a UID derived from
+  it. Repeating `/wg-init` with the same key still returns the same peer, and
+  existing `wireguardpeer-<hex>` peers keep their UIDs (#72)
+- Generated create handlers require the `spec` envelope; conditional
+  `If-Match` updates and deletes are atomic, and `If-None-Match` accepts weak
+  ETags
+- `make generate` now runs the Fabrica version pinned in `go.mod` instead of
+  `@latest`
+
+### Security
+
+- Phone-home cleanup requires a direct WireGuard peer whose transport address
+  matches the stored assignment and the active tunnel. Other callbacks are
+  report-only when allowed by the ingress policy.
+
 ### Fixed
 
 - Accept cloud-init templates that use loop locals, inline `set` assignments,
   `with` bindings, macro parameters, top-level `v1` fields, or dotted paths
-  to the submitted group's metadata. Vendor data is available under
-  `ds.meta_data.instance_data.vendor_data` as well as the versioned path.
+  to the submitted group's nested metadata.
   ([#86](https://github.com/OpenCHAMI/metadata-service/issues/86),
   [#109](https://github.com/OpenCHAMI/metadata-service/issues/109))
+- Fixed the WireGuard address allocator handing out only the 256 addresses
+  of the server's last octet in a wider pool, then looping forever while
+  holding its lock, which hung every later `/wg-init`. It now walks the whole
+  prefix and returns an error when the pool is full
+  ([#111](https://github.com/OpenCHAMI/metadata-service/issues/111))
+- Fixed WireGuard peer changes rewriting the whole state file while holding
+  the peer lock, which made adding peers quadratic. State is now written in
+  the background, outside the lock, and a peer removed after phone-home
+  returns its address to the pool
+  ([#121](https://github.com/OpenCHAMI/metadata-service/issues/121))
+- Fixed `/phone-home` removing the node's WireGuard peer before its reply had
+  gone back through that peer's tunnel, so the node never received the 200.
+  The peer is now removed 10 seconds after the reply
+  ([#122](https://github.com/OpenCHAMI/metadata-service/issues/122))
+- Fixed WireGuard peers left behind when the service stops during those 10
+  seconds: a restored peer with no stored `WireGuardPeer` is removed at startup
+- Fixed a node that enrolls again with the same key during those 10 seconds
+  losing its new tunnel when its old peer is removed
+- Fixed `/user-data`, and the config of a group with no stored data, making
+  cloud-init finish `degraded` with an `empty cloud config` warning. Both now
+  return an explicit empty mapping
+  ([#102](https://github.com/OpenCHAMI/metadata-service/issues/102))
+
 - Fixed the container image build failing with goreleaser 2.20 and later by
   building `linux/amd64` binaries for both the `v1` baseline and `v3`. The
   container image publishes `v1` as `linux/amd64` and `v3` as
   `linux/amd64/v3`, and release archives for `v3` carry a `_v3` suffix
   ([#71](https://github.com/OpenCHAMI/metadata-service/issues/71))
+- `/network-config` no longer includes a `description` for each interface, which
+  cloud-init's schema check rejected
+  ([#107](https://github.com/OpenCHAMI/metadata-service/issues/107))
+- `go build ./...` and `go vet ./...` failed because the root `doc.go` declared
+  `package main` without a `main` function
+- `cmd/server/main.go` no longer carries a "Code generated ... DO NOT EDIT"
+  header, so linters check it
+- `/meta-data` left out interfaces that are in SMD's EthernetInterfaces but have
+  no matching Redfish NIC data. `/network-config` still lists only Redfish NICs
+  ([#110](https://github.com/OpenCHAMI/metadata-service/issues/110))
+- `Dockerfile.standalone` defaulted to a Go toolchain older than `go.mod`
+  requires
+- `/wg-init` created a second peer, with a second VPN IP, for a public key
+  already registered through `/wireguardpeers`. Concurrent `/wg-init` calls for
+  the same key can no longer create two peers either
+
+### Known Limitations
+
+- `/.well-known/api-catalog` and the OpenAPI `servers` entry report
+  `http://localhost:8080` in every deployment (OpenCHAMI/fabrica#170)
+- `/wg-init` scans every stored WireGuard peer when it does not find one under
+  the legacy UID, so its cost grows with the number of peers
+- `/wireguardpeers` does not reject a public key that another peer already
+  uses, so a peer created there at the same moment as a `/wg-init` call for
+  the same key can still produce a duplicate
 
 ## [0.2.1] - 2026-08-04
 

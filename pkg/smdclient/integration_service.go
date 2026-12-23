@@ -55,6 +55,10 @@ type SMDIntegrationService struct {
 	tokenReadyOnce sync.Once
 }
 
+// InitialRefreshPendingReason is the health reason reported before the first
+// background SMD sync has completed.
+const InitialRefreshPendingReason = "smd initial refresh pending"
+
 // InitialSyncStatus reports whether the initial background sync requirement has
 // been satisfied for health checks.
 func (s *SMDIntegrationService) InitialSyncStatus() (bool, string) {
@@ -67,7 +71,7 @@ func (s *SMDIntegrationService) InitialSyncStatus() (bool, string) {
 	s.mu.RUnlock()
 
 	if lastRun.IsZero() {
-		return false, "smd initial refresh pending"
+		return false, InitialRefreshPendingReason
 	}
 
 	return true, ""
@@ -101,42 +105,17 @@ func NewSMDIntegrationService(backend SMDClient, opts IntegrationOptions) *SMDIn
 	return service
 }
 
-// ResolveComponentID resolves a client IP using cache-first wireguard then
-// management lookup, with live fallback.
+// ResolveComponentID resolves a client IP using WireGuard before management lookup.
 func (s *SMDIntegrationService) ResolveComponentID(ip string) (string, error) {
 	ip = strings.TrimSpace(ip)
 	if ip == "" {
-		return "", fmt.Errorf("empty IP")
+		return "", fmt.Errorf("%w for empty IP", ErrComponentNotFound)
 	}
 
-	cachedWG, cachedIP, indexed, stale := s.resolveFromCache(ip)
-	if cachedWG != "" && !stale {
-		return cachedWG, nil
-	}
-	if indexed && cachedIP == "" {
-		return "", fmt.Errorf("%w for %s", ErrAmbiguousIPOwner, ip)
-	}
-	if cachedIP != "" && !stale {
-		return cachedIP, nil
-	}
-
-	id, err := ResolveComponentID(s.backend, ip)
-	id, err = s.recordIPLookup(ip, id, err)
-	if errors.Is(err, ErrAmbiguousIPOwner) {
-		return "", err
-	}
-	if err == nil && id != "" {
+	if id, err := s.IDfromWGIP(ip); err == nil && id != "" {
 		return id, nil
 	}
-
-	if cachedWG != "" {
-		return cachedWG, nil
-	}
-	if cachedIP != "" {
-		return cachedIP, nil
-	}
-
-	return "", err
+	return s.IDfromIP(ip)
 }
 
 // SignalTokenReady notifies the sync worker that authentication tokens are ready.
@@ -244,6 +223,7 @@ func (s *SMDIntegrationService) syncOnce(ctx context.Context) error {
 		s.syncOncePerComponent(ctx, components, nextNodes, nextIPIndex, nextWGIPIndex)
 	}
 
+	nodeCount := len(nextNodes)
 	s.mu.Lock()
 	s.nodes = nextNodes
 	s.ipToID = nextIPIndex
@@ -251,7 +231,7 @@ func (s *SMDIntegrationService) syncOnce(ctx context.Context) error {
 	s.lastRun = time.Now().UTC()
 	s.mu.Unlock()
 
-	log.Debug().Int("nodes", len(nextNodes)).Msg("SMD sync completed")
+	log.Debug().Int("nodes", nodeCount).Msg("SMD sync completed")
 	return nil
 }
 
@@ -290,20 +270,10 @@ func (s *SMDIntegrationService) syncOnceBulk(ctx context.Context, components []*
 		componentCopy := *component
 		snapshot := nodeSnapshot{component: &componentCopy}
 
-		// Get group membership from bulk data
-		if groups, ok := bulkGroups[component.ID]; ok {
-			snapshot.groups = cloneStrings(groups)
-		}
-
-		// Get EthernetInterfaces from bulk data
-		if ifaces, ok := bulkIfaces[component.ID]; ok {
-			snapshot.ifaces = cloneIfaces(ifaces)
-		}
-
-		// Get EthernetNICs from bulk data
-		if nics, ok := bulkNICs[component.ID]; ok {
-			snapshot.nics = cloneNICs(nics)
-		}
+		// A successful bulk fetch also establishes which fields are empty.
+		snapshot.groups = cloneStrings(bulkGroups[component.ID])
+		snapshot.ifaces = cloneIfaces(bulkIfaces[component.ID])
+		snapshot.nics = cloneNICs(bulkNICs[component.ID])
 
 		// WireGuard IP still requires individual lookup (stored locally)
 		if wgip, err := s.backend.WGIPfromID(component.ID); err == nil && wgip != "" {
@@ -380,33 +350,6 @@ func addInterfaceIPOwners(index map[string]string, componentID string, ifaces []
 	}
 }
 
-func (s *SMDIntegrationService) resolveFromCache(ip string) (wgID, ipID string, indexed, stale bool) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	wgID = s.wgipMap[ip]
-	ipID, indexed = s.ipToID[ip]
-	stale = s.isCacheStale(s.lastRun)
-	return wgID, ipID, indexed, stale
-}
-
-// recordIPLookup invalidates a previous owner when SMD reports a conflict.
-// A conflict already in the sync snapshot is retained until the next sync.
-func (s *SMDIntegrationService) recordIPLookup(ip, id string, err error) (string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if cached, indexed := s.ipToID[ip]; indexed && cached == "" {
-		return "", fmt.Errorf("%w for %s", ErrAmbiguousIPOwner, ip)
-	}
-	if errors.Is(err, ErrAmbiguousIPOwner) {
-		delete(s.ipToID, ip)
-		return "", err
-	}
-	if err == nil && id != "" {
-		s.ipToID[ip] = id
-	}
-	return id, err
-}
-
 func (s *SMDIntegrationService) cacheWGIP(id, wgip string) {
 	if id == "" || wgip == "" {
 		return
@@ -421,26 +364,43 @@ func (s *SMDIntegrationService) cacheWGIP(id, wgip string) {
 
 // IDfromIP returns the component ID for a management IP.
 func (s *SMDIntegrationService) IDfromIP(ip string) (string, error) {
-	_, cachedID, indexed, stale := s.resolveFromCache(ip)
-	if indexed && cachedID == "" {
-		return "", fmt.Errorf("%w for %s", ErrAmbiguousIPOwner, ip)
-	}
-	if cachedID != "" && !stale {
-		return cachedID, nil
-	}
+	for {
+		s.mu.RLock()
+		cachedID, indexed := s.ipToID[ip]
+		lastRun := s.lastRun
+		s.mu.RUnlock()
+		if indexed && cachedID == "" {
+			return "", fmt.Errorf("%w for %s", ErrAmbiguousIPOwner, ip)
+		}
+		if cachedID != "" && !s.isCacheStale(lastRun) {
+			return cachedID, nil
+		}
 
-	id, err := s.backend.IDfromIP(ip)
-	id, err = s.recordIPLookup(ip, id, err)
-	if errors.Is(err, ErrAmbiguousIPOwner) {
-		return "", err
+		id, err := s.backend.IDfromIP(ip)
+		if err == nil && id == "" {
+			err = fmt.Errorf("%w for IP %s", ErrComponentNotFound, ip)
+		}
+
+		s.mu.Lock()
+		if !s.lastRun.Equal(lastRun) {
+			// The live lookup may predate the newer inventory snapshot.
+			s.mu.Unlock()
+			continue
+		}
+		switch {
+		case errors.Is(err, ErrAmbiguousIPOwner), errors.Is(err, ErrComponentNotFound):
+			delete(s.ipToID, ip)
+		case err == nil && s.syncEnabled:
+			s.ipToID[ip] = id
+		case err != nil:
+			id = s.ipToID[ip]
+			if id != "" {
+				err = nil
+			}
+		}
+		s.mu.Unlock()
+		return id, err
 	}
-	if err == nil {
-		return id, nil
-	}
-	if cachedID != "" {
-		return cachedID, nil
-	}
-	return "", err
 }
 
 // IDfromWGIP returns the component ID for a WireGuard IP.
@@ -467,118 +427,85 @@ func (s *SMDIntegrationService) IDfromWGIP(wgip string) (string, error) {
 // IPfromID returns a component's preferred boot IP.
 func (s *SMDIntegrationService) IPfromID(id string) (string, error) {
 	s.mu.RLock()
-	node, found := s.nodes[id]
-	stale := s.isCacheStale(s.lastRun)
+	node := s.nodes[id]
 	s.mu.RUnlock()
-	if found && !stale {
-		if ip := pickHMNIP(node.ifaces); ip != "" {
-			return ip, nil
-		}
-		if node.component != nil && node.component.IP != "" {
-			return node.component.IP, nil
-		}
-	}
-
-	ip, err := s.backend.IPfromID(id)
-	if err == nil {
+	if ip := pickHMNIP(node.ifaces); ip != "" {
 		return ip, nil
 	}
-
-	if found {
-		if ip := pickHMNIP(node.ifaces); ip != "" {
-			return ip, nil
+	if node.ifaces != nil && node.component != nil {
+		if node.component.IP == "" {
+			return "", fmt.Errorf("no IP found for ID %s", id)
 		}
-		if node.component != nil && node.component.IP != "" {
-			return node.component.IP, nil
-		}
+		return node.component.IP, nil
 	}
-	return "", err
+	return s.backend.IPfromID(id)
 }
 
 // MACfromID returns a component's preferred boot MAC.
 func (s *SMDIntegrationService) MACfromID(id string) (string, error) {
 	s.mu.RLock()
-	node, found := s.nodes[id]
-	stale := s.isCacheStale(s.lastRun)
+	node := s.nodes[id]
 	s.mu.RUnlock()
-	if found && !stale {
-		if mac := pickHMNMAC(node.ifaces); mac != "" {
-			return mac, nil
-		}
-		if node.component != nil && node.component.MAC != "" {
-			return node.component.MAC, nil
-		}
-	}
-
-	mac, err := s.backend.MACfromID(id)
-	if err == nil {
+	if mac := pickHMNMAC(node.ifaces); mac != "" {
 		return mac, nil
 	}
-
-	if found {
-		if mac := pickHMNMAC(node.ifaces); mac != "" {
-			return mac, nil
+	if node.ifaces != nil && node.component != nil {
+		if node.component.MAC == "" {
+			return "", fmt.Errorf("no MAC found for ID %s", id)
 		}
-		if node.component != nil && node.component.MAC != "" {
-			return node.component.MAC, nil
-		}
+		return node.component.MAC, nil
 	}
-	return "", err
+	return s.backend.MACfromID(id)
 }
 
 // ComponentInformation returns component information by ID.
 func (s *SMDIntegrationService) ComponentInformation(id string) (*Component, error) {
 	s.mu.RLock()
-	node, found := s.nodes[id]
-	stale := s.isCacheStale(s.lastRun)
+	component := s.nodes[id].component
+	lastRun := s.lastRun
 	s.mu.RUnlock()
-	if found && !stale && node.component != nil {
-		copy := *node.component
+	if component != nil {
+		copy := *component
 		return &copy, nil
 	}
 
 	component, err := s.backend.ComponentInformation(id)
-	if err == nil {
-		s.mu.Lock()
-		n := s.nodes[id]
-		componentCopy := *component
-		n.component = &componentCopy
-		s.nodes[id] = n
-		s.mu.Unlock()
-		return component, nil
+	if err != nil {
+		return nil, err
 	}
-
-	if found && node.component != nil {
-		copy := *node.component
-		return &copy, nil
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.lastRun.Equal(lastRun) {
+		node := s.nodes[id]
+		copy := *component
+		node.component = &copy
+		s.nodes[id] = node
 	}
-	return nil, err
+	return component, nil
 }
 
 // GroupMembership returns the list of groups for a component.
 func (s *SMDIntegrationService) GroupMembership(id string) ([]string, error) {
 	s.mu.RLock()
-	node, found := s.nodes[id]
-	stale := s.isCacheStale(s.lastRun)
+	groups := s.nodes[id].groups
+	lastRun := s.lastRun
 	s.mu.RUnlock()
-	if found && !stale {
-		return cloneStrings(node.groups), nil
-	}
-
-	groups, err := s.backend.GroupMembership(id)
-	if err == nil {
-		s.mu.Lock()
-		n := s.nodes[id]
-		n.groups = cloneStrings(groups)
-		s.nodes[id] = n
-		s.mu.Unlock()
+	if groups != nil {
 		return cloneStrings(groups), nil
 	}
 
-	if found {
-		return cloneStrings(node.groups), nil
+	groups, err := s.backend.GroupMembership(id)
+	if err != nil {
+		return nil, err
 	}
-	return nil, err
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.lastRun.Equal(lastRun) {
+		node := s.nodes[id]
+		node.groups = cloneStrings(groups)
+		s.nodes[id] = node
+	}
+	return cloneStrings(groups), nil
 }
 
 // AddWGIP records the allocated WireGuard IP for a component.
@@ -616,53 +543,49 @@ func (s *SMDIntegrationService) WGIPfromID(id string) (string, error) {
 // EthernetNICInfo returns NIC data for a component.
 func (s *SMDIntegrationService) EthernetNICInfo(id string) ([]EthernetNIC, error) {
 	s.mu.RLock()
-	node, found := s.nodes[id]
-	stale := s.isCacheStale(s.lastRun)
+	nics := s.nodes[id].nics
+	lastRun := s.lastRun
 	s.mu.RUnlock()
-	if found && !stale && len(node.nics) > 0 {
-		return cloneNICs(node.nics), nil
-	}
-
-	nics, err := s.backend.EthernetNICInfo(id)
-	if err == nil {
-		s.mu.Lock()
-		n := s.nodes[id]
-		n.nics = cloneNICs(nics)
-		s.nodes[id] = n
-		s.mu.Unlock()
+	if nics != nil {
 		return cloneNICs(nics), nil
 	}
 
-	if found {
-		return cloneNICs(node.nics), nil
+	nics, err := s.backend.EthernetNICInfo(id)
+	if err != nil {
+		return nil, err
 	}
-	return nil, err
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.lastRun.Equal(lastRun) {
+		node := s.nodes[id]
+		node.nics = cloneNICs(nics)
+		s.nodes[id] = node
+	}
+	return cloneNICs(nics), nil
 }
 
 // EthernetInterfaces returns interface data for a component.
 func (s *SMDIntegrationService) EthernetInterfaces(id string) ([]EthernetInterface, error) {
 	s.mu.RLock()
-	node, found := s.nodes[id]
-	stale := s.isCacheStale(s.lastRun)
+	ifaces := s.nodes[id].ifaces
+	lastRun := s.lastRun
 	s.mu.RUnlock()
-	if found && !stale && len(node.ifaces) > 0 {
-		return cloneIfaces(node.ifaces), nil
-	}
-
-	ifaces, err := s.backend.EthernetInterfaces(id)
-	if err == nil {
-		s.mu.Lock()
-		n := s.nodes[id]
-		n.ifaces = cloneIfaces(ifaces)
-		s.nodes[id] = n
-		s.mu.Unlock()
+	if ifaces != nil {
 		return cloneIfaces(ifaces), nil
 	}
 
-	if found {
-		return cloneIfaces(node.ifaces), nil
+	ifaces, err := s.backend.EthernetInterfaces(id)
+	if err != nil {
+		return nil, err
 	}
-	return nil, err
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.lastRun.Equal(lastRun) {
+		node := s.nodes[id]
+		node.ifaces = cloneIfaces(ifaces)
+		s.nodes[id] = node
+	}
+	return cloneIfaces(ifaces), nil
 }
 
 func cloneStrings(in []string) []string {

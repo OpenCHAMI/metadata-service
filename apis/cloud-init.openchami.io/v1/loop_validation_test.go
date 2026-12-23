@@ -88,6 +88,17 @@ func TestGroupValidateLoopScope(t *testing.T) {
 			required: []string{"ds", "ds.interfaces"},
 		},
 		{
+			name:     "multiline iterable leaves the loop variable bound",
+			template: "{% for iface in\n ds.interfaces %}{{ iface.name }}{% endfor %}",
+			required: []string{"ds", "ds.interfaces"},
+		},
+		{
+			name:     "an unfinished raw block preserves earlier requirements",
+			template: `{{ missing.before }}{% raw %}{{ ignored.inside }}`,
+			required: []string{"missing", "missing.before"},
+			missing:  "missing.before",
+		},
+		{
 			name:     "numeric literals are not paths",
 			template: `{{ -1 }} {{ -1.5 }} {{ +2 }} {{ 1 }} {{ 1.5 }} {{- -2.5 -}} {{- ds.hostname -}}`,
 			required: []string{"ds", "ds.hostname"},

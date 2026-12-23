@@ -195,6 +195,60 @@ func TestNewClient(t *testing.T) {
 	}
 }
 
+type recordingTransport func(*http.Request) (*http.Response, error)
+
+func (f recordingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestGroupClientPreservesPrefixedResourcePath(t *testing.T) {
+	ctx := t.Context()
+	for _, operation := range []struct {
+		method string
+		call   func(*client.Client, string) error
+	}{
+		{http.MethodGet, func(c *client.Client, uid string) error {
+			_, err := c.GetGroup(ctx, uid)
+			return err
+		}},
+		{http.MethodPatch, func(c *client.Client, uid string) error {
+			_, err := c.PatchGroup(ctx, uid, []byte(`{}`), "application/merge-patch+json")
+			return err
+		}},
+		{http.MethodDelete, func(c *client.Client, uid string) error {
+			return c.DeleteGroup(ctx, uid)
+		}},
+	} {
+		t.Run(operation.method, func(t *testing.T) {
+			var requests []*http.Request
+			transport := recordingTransport(func(req *http.Request) (*http.Response, error) {
+				requests = append(requests, req)
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(`{}`)),
+				}, nil
+			})
+			c, err := client.NewClient("https://api.example.com/site/metadata-service/", &http.Client{
+				Transport: transport,
+			}, client.DefaultLogger())
+			require.NoError(t, err)
+
+			for _, uid := range []string{"", ".", ".."} {
+				require.ErrorContains(t, operation.call(c, uid), "invalid path segment")
+			}
+			require.Empty(t, requests, "invalid IDs must be rejected before transport")
+
+			require.NoError(t, operation.call(c, "rack/compute ?#%"))
+			require.Len(t, requests, 1)
+			req := requests[0]
+			require.Equal(t, operation.method, req.Method)
+			require.Equal(t, "/site/metadata-service/groups/rack%2Fcompute%20%3F%23%25", req.URL.EscapedPath())
+			require.Empty(t, req.URL.RawQuery)
+			require.Empty(t, req.URL.Fragment)
+		})
+	}
+}
+
 func TestNewClientWithBearerToken(t *testing.T) {
 	const testToken = "test-bearer-token-12345"
 
@@ -630,7 +684,7 @@ func TestCreateResource(t *testing.T) {
 				Metadata: fabrica.Metadata{Name: "compute"},
 				Spec: v1.GroupSpec{
 					Template: "#cloud-config\nhostname: {{hostname}}",
-					MetaData: map[string]string{"hostname": "test-host"},
+					MetaData: map[string]any{"hostname": "test-host"},
 				},
 			},
 			responseBody: groupValidJSON,
@@ -652,7 +706,7 @@ func TestCreateResource(t *testing.T) {
 				Metadata: fabrica.Metadata{Name: "invalid"},
 				Spec: v1.GroupSpec{
 					Template: "#cloud-config\nhostname: {{missing_var}}",
-					MetaData: map[string]string{"hostname": "test-host"},
+					MetaData: map[string]any{"hostname": "test-host"},
 				},
 			},
 			responseBody: validationErrorJSON,
@@ -808,7 +862,7 @@ func TestUpdateResource(t *testing.T) {
 			requestBody: client.UpdateGroupRequest{
 				Spec: v1.GroupSpec{
 					Template: "#cloud-config\nhostname: {{hostname}}",
-					MetaData: map[string]string{"hostname": "updated-host"},
+					MetaData: map[string]any{"hostname": "updated-host"},
 				},
 			},
 			responseBody: groupValidJSON,
@@ -829,7 +883,7 @@ func TestUpdateResource(t *testing.T) {
 			requestBody: client.UpdateGroupRequest{
 				Spec: v1.GroupSpec{
 					Template: "#cloud-config\nhostname: {{missing_var}}",
-					MetaData: map[string]string{"hostname": "test-host"},
+					MetaData: map[string]any{"hostname": "test-host"},
 				},
 			},
 			responseBody: validationErrorJSON,
@@ -1628,7 +1682,7 @@ func TestRequestBodyMarshaling(t *testing.T) {
 				Metadata: fabrica.Metadata{Name: "compute"},
 				Spec: v1.GroupSpec{
 					Template: "#cloud-config\nhostname: {{hostname}}",
-					MetaData: map[string]string{"hostname": "test-host"},
+					MetaData: map[string]any{"hostname": "test-host"},
 				},
 			},
 			validateRequest: func(t *testing.T, body string) {
@@ -1876,7 +1930,7 @@ func TestGroupTemplateValidationUnit(t *testing.T) {
 				Metadata: fabrica.Metadata{Name: "compute"},
 				Spec: v1.GroupSpec{
 					Template: "#cloud-config\nhostname: {{hostname}}",
-					MetaData: map[string]string{"hostname": "test-host"},
+					MetaData: map[string]any{"hostname": "test-host"},
 				},
 			},
 			responseBody: groupValidJSON,
@@ -1894,7 +1948,7 @@ func TestGroupTemplateValidationUnit(t *testing.T) {
 				Metadata: fabrica.Metadata{Name: "invalid"},
 				Spec: v1.GroupSpec{
 					Template: "#cloud-config\nhostname: {{missing_var}}",
-					MetaData: map[string]string{"hostname": "test-host"},
+					MetaData: map[string]any{"hostname": "test-host"},
 				},
 			},
 			responseBody: validationErrorJSON,
@@ -1909,7 +1963,7 @@ func TestGroupTemplateValidationUnit(t *testing.T) {
 				Metadata: fabrica.Metadata{Name: "invalid-yaml"},
 				Spec: v1.GroupSpec{
 					Template: "#cloud-config\nhostname: {{hostname}}\nfoo: [",
-					MetaData: map[string]string{"hostname": "test-host"},
+					MetaData: map[string]any{"hostname": "test-host"},
 				},
 			},
 			responseBody: validationErrorJSON,
@@ -1923,7 +1977,7 @@ func TestGroupTemplateValidationUnit(t *testing.T) {
 			request: client.UpdateGroupRequest{
 				Spec: v1.GroupSpec{
 					Template: "#cloud-config\nhostname: {{undefined_var}}",
-					MetaData: map[string]string{"hostname": "test-host"},
+					MetaData: map[string]any{"hostname": "test-host"},
 				},
 			},
 			responseBody: validationErrorJSON,
@@ -1938,7 +1992,7 @@ func TestGroupTemplateValidationUnit(t *testing.T) {
 				Metadata: fabrica.Metadata{Name: "validated"},
 				Spec: v1.GroupSpec{
 					Template: "#cloud-config\npackages:\n  - {{package}}",
-					MetaData: map[string]string{"package": "gcc"},
+					MetaData: map[string]any{"package": "gcc"},
 				},
 			},
 			responseBody: groupValidJSON,

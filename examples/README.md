@@ -45,7 +45,7 @@ The demo uses the generated client with the current request shape, which means e
 Start the server from the repository root:
 
 ```bash
-go run ./cmd/server/main.go serve --port 8888
+go run ./cmd/server serve --host 127.0.0.1 --port 8888 --mock-smd --insecure-development --trusted-proxy-cidrs 127.0.0.1/32
 ```
 
 Run the quick verification:
@@ -67,18 +67,18 @@ cd examples
 Before creating resources:
 
 ```bash
-curl -H "X-Forwarded-For: 10.252.0.26" http://localhost:8888/meta-data
-curl -H "X-Forwarded-For: 10.252.0.26" http://localhost:8888/network-config
+curl -H "X-Forwarded-For: 10.252.0.26" http://127.0.0.1:8888/meta-data
+curl -H "X-Forwarded-For: 10.252.0.26" http://127.0.0.1:8888/network-config
 ```
 
 After running `demo.sh`:
 
 ```bash
-curl -H "X-Forwarded-For: 10.252.0.26" http://localhost:8888/vendor-data
-curl -H "X-Forwarded-For: 10.252.0.26" http://localhost:8888/compute.yaml
-curl -H "X-Forwarded-For: 10.252.0.26" http://localhost:8888/green.yaml
-curl -H "X-Forwarded-For: 10.252.0.27" http://localhost:8888/blue.yaml
-curl -H "X-Forwarded-For: 10.252.0.28" http://localhost:8888/storage.yaml
+curl -H "X-Forwarded-For: 10.252.0.26" http://127.0.0.1:8888/vendor-data
+curl -H "X-Forwarded-For: 10.252.0.26" http://127.0.0.1:8888/compute.yaml
+curl -H "X-Forwarded-For: 10.252.0.26" http://127.0.0.1:8888/green.yaml
+curl -H "X-Forwarded-For: 10.252.0.27" http://127.0.0.1:8888/blue.yaml
+curl -H "X-Forwarded-For: 10.252.0.28" http://127.0.0.1:8888/storage.yaml
 ```
 
 ## Cleanup

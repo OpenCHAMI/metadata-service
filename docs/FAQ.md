@@ -51,12 +51,12 @@ Yes, nodes must have cloud-init installed and configured to use the NoCloud data
 
 1. **Start with mock SMD:**
    ```bash
-   go run ./cmd/server/main.go serve --port 8888 --mock-smd
+   go run ./cmd/server serve --host 127.0.0.1 --port 8888 --mock-smd --insecure-development --trusted-proxy-cidrs 127.0.0.1/32
    ```
 
 2. **Test the endpoints:**
    ```bash
-   curl -H "X-Forwarded-For: 10.252.0.26" http://localhost:8888/meta-data
+   curl -H "X-Forwarded-For: 10.252.0.26" http://127.0.0.1:8888/meta-data
    ```
 
 3. **Create resources:**
@@ -163,7 +163,7 @@ See [Storage](./DEPLOYMENT.md#backup-and-recovery) for backup strategies.
 
 ### How does node identity resolution work?
 
-1. Extract client IP from request (honors `X-Forwarded-For` header)
+1. Resolve the client IP from its connection address or a configured proxy's `X-Forwarded-For` chain
 2. If IP is in WireGuard range, look up peer → component mapping
 3. Otherwise, query SMD for component by IP
 4. Fetch component details, Ethernet interfaces, and group memberships
@@ -179,10 +179,10 @@ The service prefers HMN (Hardware Management Network) interfaces when available.
 
 ```bash
 # Start server with mock SMD
-./bin/metadata-service-server serve --port 8888 --mock-smd
+go run ./cmd/server serve --host 127.0.0.1 --port 8888 --mock-smd --insecure-development --trusted-proxy-cidrs 127.0.0.1/32
 
 # Simulate node request
-curl -H "X-Forwarded-For: 10.252.0.26" http://localhost:8888/meta-data
+curl -H "X-Forwarded-For: 10.252.0.26" http://127.0.0.1:8888/meta-data
 
 # Mock nodes available:
 # x1000c0s0b0n0 - 10.252.0.26 (groups: compute, green)
@@ -210,7 +210,7 @@ Not in production. SMD is the source of truth for node identity and group member
 
 ### What templating language is used?
 
-The cloud-init client renders Jinja templates. See the [cloud-init](https://docs.cloud-init.io/en/latest/explanation/instancedata.html) and [Jinja](https://jinja.palletsprojects.com/en/stable/templates/) documentation.
+The cloud-init client renders Jinja templates. See the [cloud-init](https://docs.cloud-init.io/en/latest/explanation/instance-data.html) and [Jinja](https://jinja.palletsprojects.com/en/stable/templates/) documentation.
 
 **Example:**
 ```yaml
@@ -220,8 +220,8 @@ hostname: {{ v1.local_hostname }}
 write_files:
   - path: /etc/config
     content: |
-      NID={{ ds.meta_data.instance_data.vendor_data.nid }}
-      ROLE={{ ds.meta_data.instance_data.vendor_data.role }}
+      NID={{ ds.meta_data.instance_data.v1.vendor_data.nid }}
+      ROLE={{ ds.meta_data.instance_data.v1.vendor_data.role }}
 ```
 
 ### What variables are available in templates?
@@ -229,21 +229,21 @@ write_files:
 - `v1` contains standardized cloud-init fields such as `local_hostname`,
   `instance_id`, `platform` and `machine`.
 - `ds.meta_data` is the NoCloud metadata document.
-- `ds.meta_data.instance_data.vendor_data` contains vendor data, including the
+- `ds.meta_data.instance_data.v1.vendor_data` contains vendor data, including the
   `interfaces` array when the node has interface data.
 - Custom keys from `Group.spec.metaData` appear under
-  `ds.meta_data.instance_data.vendor_data.groups`, keyed by group name.
+  `ds.meta_data.instance_data.v1.vendor_data.groups`, keyed by group name.
 
 See [Cloud-Init Template Variables](../CLOUDINIT.md#template-variables) for more examples.
 
 ### How do I debug template rendering?
 
-1. Run `cloud-init query ds.meta_data.instance_data.vendor_data` on the node to
+1. Run `cloud-init query ds.meta_data.instance_data.v1.vendor_data` on the node to
    inspect the vendor data and check the cloud-init log for rendering errors.
 
 2. **Fetch the stored Jinja source through a trusted loopback proxy:**
    ```bash
-   curl -H "X-Forwarded-For: 10.252.0.26" http://localhost:8888/compute.yaml
+   curl -H "X-Forwarded-For: 10.252.0.26" http://127.0.0.1:8888/compute.yaml
    ```
 
 See [Troubleshooting - Template Errors](./TROUBLESHOOTING.md#template-rendering-errors) for common issues.
@@ -254,9 +254,9 @@ Yes, and this is actually a feature of the cloud-init *client*. The Jinja templa
 
 **Conditionals:**
 ```yaml
-{% if ds.meta_data.instance_data.vendor_data.role == "compute" %}
+{% if ds.meta_data.instance_data.v1.vendor_data.role == "compute" %}
 scheduler: slurm
-{% elif ds.meta_data.instance_data.vendor_data.role == "storage" %}
+{% elif ds.meta_data.instance_data.v1.vendor_data.role == "storage" %}
 filesystem: lustre
 {% else %}
 type: other
@@ -266,7 +266,7 @@ type: other
 **Loops:**
 ```yaml
 interfaces:
-{% for iface in ds.meta_data.instance_data.vendor_data.interfaces %}
+{% for iface in ds.meta_data.instance_data.v1.vendor_data.interfaces %}
   - name: {{ iface.name }}
     mac: {{ iface.mac }}
     ip: {{ iface.ip }}
@@ -276,7 +276,7 @@ interfaces:
 **Filters:**
 ```yaml
 hostname: {{ v1.local_hostname | upper }}
-nid: {{ ds.meta_data.instance_data.vendor_data.nid | default("0000") }}
+nid: {{ ds.meta_data.instance_data.v1.vendor_data.nid | default("0000") }}
 ```
 
 [And more!](https://jinja.palletsprojects.com/en/stable/templates/)
@@ -291,7 +291,7 @@ Filters, calls, indexing and compound expressions are not fully checked.
 Iteration variables such as `iface` and `ip_info`, their properties, and the
 special `loop` variable are local to the loop body. They do not belong in
 `spec.metaData`. Nested loops and whitespace-control forms such as
-`{%- for iface in ds.meta_data.instance_data.vendor_data.interfaces -%}` are
+`{%- for iface in ds.meta_data.instance_data.v1.vendor_data.interfaces -%}` are
 supported by these checks. A loop's
 iterable is checked before its target is bound; references before/after the loop
 or in its `else` branch still need an outer binding or supplied metadata.
@@ -522,8 +522,8 @@ For larger deployments, consider:
 **Current:**
 - Check logs for request duration: `level=debug msg="request completed" duration="15ms"`
 - Monitor health endpoint: `curl http://localhost:8080/health`
-- Enable Prometheus metrics with `enable_metrics: true` or `--enable-metrics`
-- Scrape metrics from `http://localhost:8080/metrics` or the configured metrics port (default `9090`)
+- Scrape Prometheus metrics from `http://localhost:8080/metrics` by default. Set `enable_metrics: false` to disable the endpoint.
+- Optionally add a dedicated metrics listener with `enable_metrics: true` or `--enable-metrics` (port `metrics_port`, default `9090`)
 
 **Future:**
 - Distributed tracing with OpenTelemetry (planned)
@@ -576,7 +576,7 @@ runcmd:
 ### What are the network security recommendations?
 
 1. **Restrict cloud-init endpoints to HMN:** Use firewall rules
-2. **Use WireGuard-only mode:** `--wireguard-only` restricts access to VPN clients
+2. **Use WireGuard-only mode:** `--wireguard-only` restricts API and cloud-init access to VPN clients. It does not cover the public routes (`/health`, `/service/status`, `/.well-known/api-catalog`, `/openapi.json`, `/docs`, `/metrics`); block those at the firewall or proxy if they must stay private
 3. **Deploy behind gateway:** Use API gateway for authentication/authorization
 4. **Enable TLS:** Terminate TLS at ingress/load balancer
 5. **Rotate tokens:** Use TokenSmith for automatic rotation

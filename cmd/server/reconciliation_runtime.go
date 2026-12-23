@@ -11,17 +11,27 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/openchami/fabrica/pkg/events"
 	fabricaStorage "github.com/openchami/fabrica/pkg/storage"
 	"github.com/openchami/metadata-service/internal/storage"
+	"github.com/openchami/metadata-service/pkg/notifications"
 	"github.com/openchami/metadata-service/pkg/reconcilers"
 	"github.com/openchami/metadata-service/pkg/wireguard"
 )
 
 var newReconciliationRuntimeFn = initializeReconciliationRuntime
 
-// reconciliationRuntime wires Fabrica eventing to resource reconcilers.
+const phoneHomeRemovalDelay = 10 * time.Second
+
+var schedulePhoneHomeRemoval = func(remove func()) {
+	time.AfterFunc(phoneHomeRemovalDelay, remove)
+}
+
+// reconciliationRuntime wires Fabrica eventing to resource reconcilers. The
+// event bus itself is owned by the generated feature loader; this runtime only
+// manages its own subscriptions.
 type reconciliationRuntime struct {
 	eventBus                events.EventBus
 	storageClient           *storage.StorageClient
@@ -67,22 +77,14 @@ func (r *reconciliationRuntime) initialize() error {
 }
 
 func (r *reconciliationRuntime) initializeEventing() error {
-	config := events.GetEventConfig()
-	config.Enabled = true
-	config.LifecycleEventsEnabled = true
-	if config.EventTypePrefix == "" {
-		config.EventTypePrefix = "io.fabrica"
+	bus := events.GetGlobalEventBus()
+	if bus == nil {
+		return errors.New("event bus is not initialized; enable features.events in .fabrica.yaml and regenerate")
 	}
-	if config.Source == "" {
-		config.Source = "metadata-service"
+	if !events.AreLifecycleEventsEnabled() {
+		return errors.New("lifecycle events are disabled; WireGuardPeer reconciliation requires them")
 	}
-	events.SetEventConfig(config)
-
-	bus := events.NewInMemoryEventBus(1000, 5)
-	bus.Start()
-	events.SetGlobalEventBus(bus)
 	r.eventBus = bus
-
 	return nil
 }
 
@@ -114,7 +116,33 @@ func (r *reconciliationRuntime) reconcileExistingResources(ctx context.Context) 
 		}
 	}
 
+	r.removePeersWithoutIntent(ctx)
 	return nil
+}
+
+// removePeersWithoutIntent removes the WireGuardPeer peers that the controller
+// restored from its state file but storage no longer has. Phone-home deletes
+// the stored peer at once and the device peer after a grace period, so a stop
+// in between leaves one behind that no later event would remove.
+func (r *reconciliationRuntime) removePeersWithoutIntent(ctx context.Context) {
+	if r.wireGuardController == nil {
+		return
+	}
+	for _, id := range r.wireGuardController.PeerIDs() {
+		if !strings.HasPrefix(id, "wireguardpeer") {
+			continue // not keyed by a resource UID
+		}
+		// Only a definite "not found" counts: a resource that cannot be read
+		// must not cost its node the tunnel.
+		if _, err := storage.LoadWireGuardPeer(ctx, id); !errors.Is(err, fabricaStorage.ErrNotFound) {
+			continue
+		}
+		if err := r.wireGuardPeerReconciler.Delete(ctx, id); err != nil {
+			log.Printf("Warning: failed to remove WireGuard peer %s, which has no stored resource: %v", id, err)
+			continue
+		}
+		log.Printf("Removed WireGuard peer %s, which has no stored resource", id)
+	}
 }
 
 func (r *reconciliationRuntime) handleResourceEvent(ctx context.Context, event events.Event) error {
@@ -132,6 +160,24 @@ func (r *reconciliationRuntime) handleResourceEvent(ctx context.Context, event e
 
 	switch action {
 	case "delete", "deleted":
+		var change struct {
+			Metadata struct {
+				Shutdown notifications.Shutdown `json:"shutdown"`
+			} `json:"metadata"`
+		}
+		if err := event.DataAs(&change); err == nil && change.Metadata.Shutdown.Reason == "phone_home" {
+			// Queue the lifecycle event before acknowledging phone-home, but
+			// leave the device peer in place so the acknowledgement can travel
+			// through the tunnel. Retain the shutdown details after the event
+			// subscriber's context ends.
+			shutdownCtx := context.WithoutCancel(notifications.WithShutdown(ctx, change.Metadata.Shutdown))
+			schedulePhoneHomeRemoval(func() {
+				if err := r.wireGuardPeerReconciler.Delete(shutdownCtx, uid); err != nil {
+					log.Printf("Failed to remove WireGuard peer %s after phone-home: %v", uid, err)
+				}
+			})
+			return nil
+		}
 		return r.wireGuardPeerReconciler.Delete(ctx, uid)
 	default:
 		resource, err := r.storageClient.Get(ctx, "WireGuardPeer", uid)
@@ -156,7 +202,8 @@ func (r *reconciliationRuntime) withWireGuardController(ctx context.Context) con
 	return context.WithValue(ctx, wireguard.ControllerContextKey, r.wireGuardController)
 }
 
-// Stop releases event subscriptions and closes the event bus.
+// Stop releases event subscriptions. The generated feature cleanup closes the
+// event bus.
 func (r *reconciliationRuntime) Stop() error {
 	var stopErr error
 
@@ -167,14 +214,6 @@ func (r *reconciliationRuntime) Stop() error {
 			}
 		}
 		r.subscriptionIDs = nil
-
-		if r.eventBus != nil {
-			if err := r.eventBus.Close(); err != nil {
-				stopErr = errors.Join(stopErr, fmt.Errorf("close event bus: %w", err))
-			}
-		}
-
-		events.SetGlobalEventBus(nil)
 	})
 
 	return stopErr

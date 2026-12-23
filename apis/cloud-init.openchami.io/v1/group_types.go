@@ -25,10 +25,11 @@ type Group struct {
 
 // GroupSpec defines the desired state of Group.
 type GroupSpec struct { //nolint: revive
-	Description string            `json:"description,omitempty" yaml:"description,omitempty"`
-	Template    string            `json:"template" yaml:"template" validate:"required"`
-	MetaData    map[string]string `json:"metaData,omitempty" yaml:"metaData,omitempty"`
-	OSVersion   string            `json:"osVersion,omitempty" yaml:"osVersion,omitempty"`
+	Description string `json:"description,omitempty" yaml:"description,omitempty"`
+	Template    string `json:"template" yaml:"template" validate:"required"`
+	// MetaData values can be strings, numbers, booleans, lists or nested maps.
+	MetaData  map[string]any `json:"metaData,omitempty" yaml:"metaData,omitempty"`
+	OSVersion string         `json:"osVersion,omitempty" yaml:"osVersion,omitempty"`
 }
 
 // GroupStatus defines the observed state of Group.
@@ -72,7 +73,7 @@ func (r *Group) GetUID() string {
 }
 
 // MergeMetadata combines default and group metadata.
-func MergeMetadata(defaultMeta map[string]any, groupMeta map[string]string) map[string]interface{} {
+func MergeMetadata(defaultMeta map[string]any, groupMeta map[string]any) map[string]interface{} {
 	merged := make(map[string]interface{})
 	for k, v := range defaultMeta {
 		merged[k] = v
@@ -125,6 +126,16 @@ func sampleMetadata(groupName string, spec GroupSpec) map[string]any {
 		"role":                "compute",
 		"mac":                 "00:11:22:33:44:55",
 		"groups":              groups,
+		"instance": map[string]any{
+			"labels": map[string]string{
+				"app": "my-application",
+				"env": "production",
+			},
+			"annotations": map[string]string{
+				"description": "Production compute node",
+				"owner":       "platform-team",
+			},
+		},
 		"interfaces": []map[string]any{{
 			"name":        "eth0",
 			"mac":         "00:11:22:33:44:55",
@@ -169,7 +180,6 @@ func sampleMetadata(groupName string, spec GroupSpec) map[string]any {
 			"hostname":       "test-host",
 			"cluster-name":   "test-cluster",
 			"instance_data": map[string]any{
-				"vendor_data": vendordata,
 				"v1": map[string]any{
 					"cloud_name":        "OpenCHAMI",
 					"availability_zone": "us-west-1a",
@@ -194,6 +204,19 @@ func sampleMetadata(groupName string, spec GroupSpec) map[string]any {
 	}
 }
 
+// isNodeTemplateVariable permits fields known only on the rendering node.
+func isNodeTemplateVariable(path string) bool {
+	if path == "v1" || strings.HasPrefix(path, "v1.") {
+		return true
+	}
+	rest, ok := strings.CutPrefix(path, "ds.meta_data.instance_data.v1.vendor_data.instance.")
+	if !ok {
+		return false
+	}
+	field, key, _ := strings.Cut(rest, ".")
+	return (field == "labels" || field == "annotations") && key != "" && !strings.Contains(key, ".")
+}
+
 // Validate implements custom validation logic for Group.
 func (r *Group) Validate(ctx context.Context) error { //nolint: revive
 	if r.Spec.Template == "" {
@@ -208,11 +231,7 @@ func (r *Group) Validate(ctx context.Context) error { //nolint: revive
 	merged := MergeMetadata(sampleMetadata(r.Metadata.Name, r.Spec), r.Spec.MetaData)
 	missing := []string{}
 	for _, v := range vars {
-		// Cloud-init supplies the standardized v1 namespace on the node.
-		if v == "v1" || strings.HasPrefix(v, "v1.") {
-			continue
-		}
-		if !hasTemplateVariableData(merged, v) {
+		if !isNodeTemplateVariable(v) && !hasTemplateVariableData(merged, v) {
 			missing = append(missing, v)
 		}
 	}

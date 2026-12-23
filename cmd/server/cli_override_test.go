@@ -5,12 +5,46 @@
 package main
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/spf13/pflag"
 	"github.com/spf13/viper"
 )
+
+func TestTrustedProxyCIDRsConfigPrecedence(t *testing.T) {
+	flags := pflag.NewFlagSet("test", pflag.ContinueOnError)
+	flags.StringSlice("trusted-proxy-cidrs", nil, "")
+	v := viper.New()
+	v.SetConfigType("yaml")
+	v.SetEnvPrefix("METADATA_SERVICE")
+	v.AutomaticEnv()
+	if err := bindFlagsWithUnderscoreKeys(v, flags); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.ReadConfig(strings.NewReader("trusted_proxy_cidrs: [192.0.2.1/32]\n")); err != nil {
+		t.Fatal(err)
+	}
+	check := func(want ...string) {
+		t.Helper()
+		cfg := DefaultConfig()
+		if err := v.Unmarshal(cfg); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(cfg.TrustedProxyCIDRs, want) {
+			t.Fatalf("trusted proxy CIDRs = %v, want %v", cfg.TrustedProxyCIDRs, want)
+		}
+	}
+	t.Setenv("METADATA_SERVICE_TRUSTED_PROXY_CIDRS", "")
+	check("192.0.2.1/32")
+	t.Setenv("METADATA_SERVICE_TRUSTED_PROXY_CIDRS", "192.0.2.2/32,2001:db8::2/128")
+	check("192.0.2.2/32", "2001:db8::2/128")
+	if err := flags.Set("trusted-proxy-cidrs", "192.0.2.3/32"); err != nil {
+		t.Fatal(err)
+	}
+	check("192.0.2.3/32")
+}
 
 func TestBindFlagsWithUnderscoreKeys_ConfigValuesBeatUnchangedFlagDefaults(t *testing.T) {
 	flagSet := pflag.NewFlagSet("test", pflag.ContinueOnError)

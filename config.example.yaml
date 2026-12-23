@@ -37,6 +37,18 @@
 # Env var: METADATA_SERVICE_PORT
 port: 8080
 
+# Addresses or subnets of reverse proxies that supply X-Forwarded-For for
+# cloud-init metadata. For example, ["192.0.2.10/32", "2001:db8::10/128"].
+# Flag:    --trusted-proxy-cidrs
+# Env var: METADATA_SERVICE_TRUSTED_PROXY_CIDRS (comma-separated)
+trusted_proxy_cidrs: []
+
+# Inbound operator JWT verifier. Set all three values for a deployed server.
+# Environment variables use the METADATA_SERVICE_ prefix.
+# jwks_url: https://identity.example.org/.well-known/jwks.json
+# jwt_issuer: https://identity.example.org
+# jwt_audience: metadata-service
+
 # Host/IP address to bind to
 #
 # Default: 0.0.0.0 (i.e. all interfaces)
@@ -72,13 +84,13 @@ host: "0.0.0.0"
 # Env var: METADATA_SERVICE_DEBUG
 debug: false
 
-# Enable Prometheus metrics collection and expose the `/metrics` endpoint.
+# Metrics are served on the main port by default. Set true to also start the
+# dedicated listener, or false to disable the endpoint on both listeners.
 # Flag:    --enable-metrics
 # Env var: METADATA_SERVICE_ENABLE_METRICS
-enable_metrics: false
+# enable_metrics: true
 
-# Port on which the Prometheus metrics endpoint listens.
-# Separate from the main service port for security isolation.
+# Port for the dedicated metrics listener (used when enable_metrics is true).
 # Flag:    --metrics-port
 # Env var: METADATA_SERVICE_METRICS_PORT
 metrics_port: 9090
@@ -110,8 +122,13 @@ data_dir: "/app/data"
 # Env var: METADATA_SERVICE_WIREGUARD_STATE_FILE
 #wireguard_state_file: "/data/wireguard/state.yaml"
 
-# When true, the service rejects all requests that do not originate from the
-# configured WireGuard CIDR.  Set to false to allow regular network access.
+# When true, the service rejects API and cloud-init requests that do not
+# originate from the configured WireGuard CIDR.  Set to false to allow regular
+# network access.
+#
+# Public routes are NOT covered and stay reachable from any address: /health,
+# /service/status, /.well-known/api-catalog, /openapi.json, /docs, and /metrics.
+# Block them at the network or reverse proxy if they must stay private.
 #
 # Flag:    --wireguard-only
 # Env var: METADATA_SERVICE_WIREGUARD_ONLY
@@ -222,3 +239,8 @@ smd_sync_interval: 60
 # =============================================================================
 # End of example configuration.
 # =============================================================================
+
+# Serve SMD-derived NoCloud network configuration only on sites that opt in.
+# Flag:    --enable-network-config
+# Env var: METADATA_SERVICE_ENABLE_NETWORK_CONFIG
+enable_network_config: false

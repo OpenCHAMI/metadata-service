@@ -21,7 +21,7 @@ role: "{{ ds.role }}"
 syslog: "{{ ds.vendor_data.groups.rack1.syslog_forwarder }}"
 note: "{{ custom_message }}"
 `,
-			MetaData: map[string]string{
+			MetaData: map[string]any{
 				"custom_message": "hello from test",
 			},
 		},
@@ -147,20 +147,20 @@ disable_root: false
 func TestGroupValidateExcludesInterfaces(t *testing.T) {
 	t.Parallel()
 
-	const interfacesPath = "ds.meta_data.instance_data.vendor_data.interfaces"
+	const interfacesPath = "ds.meta_data.instance_data.v1.vendor_data.interfaces"
 	group := &Group{
 		Spec: GroupSpec{
 			Template: `## template: jinja
 #cloud-config
 runcmd:
-{%- for iface in ds.meta_data.instance_data.vendor_data.interfaces %}
+{%- for iface in ds.meta_data.instance_data.v1.vendor_data.interfaces %}
   {%- if "10.22." in iface.ip %}
   - echo {{ iface.ip }}
   {%- endif %}
 {%- endfor %}
 custom_var: {{ my_custom_value }}
 `,
-			MetaData: map[string]string{
+			MetaData: map[string]any{
 				"my_custom_value": "test-value",
 			},
 		},

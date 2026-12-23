@@ -14,6 +14,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	cloudinitv1 "github.com/openchami/metadata-service/apis/cloud-init.openchami.io/v1"
+	"github.com/openchami/metadata-service/internal/requestip"
 	"github.com/openchami/metadata-service/pkg/handlers"
 	"github.com/openchami/metadata-service/pkg/smdclient"
 	"gopkg.in/yaml.v3"
@@ -75,7 +76,7 @@ func newIntegrationServer(t *testing.T) (*httptest.Server, *smdclient.MockSMDCli
 				Spec: cloudinitv1.GroupSpec{
 					Description: "Compute nodes",
 					Template:    "#cloud-config\npackages:\n  - git\n",
-					MetaData: map[string]string{
+					MetaData: map[string]any{
 						"custom_key": "custom_value",
 					},
 				},
@@ -90,7 +91,7 @@ func newIntegrationServer(t *testing.T) (*httptest.Server, *smdclient.MockSMDCli
 				Spec: cloudinitv1.GroupSpec{
 					Description: "Rack 1 metadata only",
 					Template:    "",
-					MetaData: map[string]string{
+					MetaData: map[string]any{
 						"syslog_forwarder": "syslog.rack1.local",
 					},
 				},
@@ -101,9 +102,14 @@ func newIntegrationServer(t *testing.T) (*httptest.Server, *smdclient.MockSMDCli
 	smd.AddGroupMembership("x1000c0s0b0n0", []string{"compute", "ntp", "rack1"})
 
 	r := chi.NewRouter()
+	trustProxies, err := requestip.TrustProxies([]string{"127.0.0.1/32", "::1/128"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Use(trustProxies)
 	r.Get("/meta-data", handlers.MetaDataHandler(smd, store))
 	r.Get("/vendor-data", handlers.VendorDataHandler(smd, store))
-	r.Get("/{group}.yaml", handlers.GroupUserDataHandler(smd, store))
+	r.Get(handlers.GroupUserDataRoute, handlers.GroupUserDataHandler(smd, store))
 
 	srv := httptest.NewServer(r)
 	store.clusterDefaults.BaseURL = srv.URL

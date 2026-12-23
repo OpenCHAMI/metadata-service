@@ -5,15 +5,18 @@
 package handlers
 
 import (
+	"errors"
 	"fmt"
-	"net"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/openchami/fabrica/pkg/fabrica"
 	cloudinitv1 "github.com/openchami/metadata-service/apis/cloud-init.openchami.io/v1"
+	"github.com/openchami/metadata-service/internal/requestip"
 	"github.com/openchami/metadata-service/pkg/smdclient"
 	"github.com/rs/zerolog/log"
 	"gopkg.in/yaml.v3"
@@ -40,11 +43,12 @@ type ClusterDefaults struct {
 
 // InstanceInfo holds instance-specific configuration
 type InstanceInfo struct {
-	InstanceID       string   `json:"instance_id"`
-	LocalHostname    string   `json:"local_hostname"`
-	Hostname         string   `json:"hostname"`
-	CloudInitBaseURL string   `json:"cloud_init_base_url"`
-	PublicKeys       []string `json:"public_keys"`
+	InstanceID       string           `json:"instance_id"`
+	LocalHostname    string           `json:"local_hostname"`
+	Hostname         string           `json:"hostname"`
+	CloudInitBaseURL string           `json:"cloud_init_base_url"`
+	PublicKeys       []string         `json:"public_keys"`
+	Metadata         fabrica.Metadata `json:"metadata"`
 }
 
 // MetaData represents the metadata structure returned to cloud-init clients
@@ -71,8 +75,6 @@ type InstanceData struct {
 		PublicKeys       []string   `json:"public-keys,omitempty" yaml:"public_keys,omitempty"`
 		VendorData       VendorData `json:"vendor-data,omitempty" yaml:"vendor_data,omitempty"`
 	} `json:"v1" yaml:"v1"`
-	// NoCloud consumes YAML. The alias is part of that payload only.
-	VendorData VendorData `json:"-" yaml:"vendor_data,omitempty"`
 }
 
 // VendorData contains vendor-specific metadata
@@ -85,39 +87,46 @@ type VendorData struct {
 	MAC              string                    `json:"mac,omitempty" yaml:"mac,omitempty"`
 	Interfaces       []map[string]any          `json:"interfaces,omitempty" yaml:"interfaces,omitempty"`
 	Groups           map[string]map[string]any `json:"groups,omitempty" yaml:"groups,omitempty"`
+	Instance         InstanceMetadata          `json:"instance,omitempty" yaml:"instance,omitempty"`
 }
 
-// getActualRequestIP extracts the real client IP from the request,
-// handling X-Forwarded-For headers for proxy scenarios
-func getActualRequestIP(r *http.Request) string {
-	// Check X-Forwarded-For header first (for proxies)
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		return strings.TrimSpace(strings.Split(xff, ",")[0])
-	}
-
-	// Fall back to RemoteAddr
-	ip, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return ip
+// InstanceMetadata contains instance-specific metadata
+type InstanceMetadata struct {
+	Labels      map[string]string `json:"labels,omitempty" yaml:"labels,omitempty"`
+	Annotations map[string]string `json:"annotations,omitempty" yaml:"annotations,omitempty"`
 }
 
-func resolveRequestComponentID(smd smdclient.SMDClient, ip string) (string, error) {
-	return smdclient.ResolveComponentID(smd, ip)
+func resolveRequestComponentID(w http.ResponseWriter, smd smdclient.SMDClient, ip string) (string, error) {
+	if ip == "" {
+		http.Error(w, "node not found", http.StatusNotFound)
+		return "", smdclient.ErrComponentNotFound
+	}
+	id, err := smdclient.ResolveComponentID(smd, ip)
+	if err == nil {
+		return id, nil
+	}
+	log.Error().Err(err).Str("ip", ip).Msg("Failed to resolve node identity")
+	writeSMDLookupError(w, err, "node inventory temporarily unavailable")
+	return "", err
+}
+
+func writeSMDLookupError(w http.ResponseWriter, err error, unavailable string) {
+	if errors.Is(err, smdclient.ErrComponentNotFound) || errors.Is(err, smdclient.ErrAmbiguousIPOwner) {
+		http.Error(w, "node not found", http.StatusNotFound)
+		return
+	}
+	http.Error(w, unavailable, http.StatusServiceUnavailable)
 }
 
 // MetaDataHandler returns metadata for the requesting node based on its IP address
 func MetaDataHandler(smd smdclient.SMDClient, store Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		// Get component ID from requesting IP
-		ip := getActualRequestIP(r)
+		ip := requestip.Client(r)
 		log.Debug().Msgf("Metadata request from IP: %s", ip)
 
-		id, err := resolveRequestComponentID(smd, ip)
+		id, err := resolveRequestComponentID(w, smd, ip)
 		if err != nil {
-			log.Error().Err(err).Msgf("Failed to get component ID from IP %s", ip)
-			http.Error(w, "node not found", http.StatusNotFound)
 			return
 		}
 
@@ -127,15 +136,16 @@ func MetaDataHandler(smd smdclient.SMDClient, store Store) http.HandlerFunc {
 		component, err := smd.ComponentInformation(id)
 		if err != nil {
 			log.Error().Err(err).Msgf("Failed to get component information for %s", id)
-			http.Error(w, "component information not available", http.StatusInternalServerError)
+			writeSMDLookupError(w, err, "component information not available")
 			return
 		}
 
 		// Get group memberships
 		groups, err := smd.GroupMembership(id)
 		if err != nil {
-			log.Warn().Err(err).Msgf("Failed to get group membership for %s, continuing with empty groups", id)
-			groups = []string{}
+			log.Warn().Err(err).Str("component", id).Msg("Failed to get group membership")
+			writeSMDLookupError(w, err, "group membership temporarily unavailable")
+			return
 		}
 
 		// Get boot IP and MAC
@@ -230,6 +240,10 @@ func generateMetaData(smd smdclient.SMDClient, component *smdclient.Component, g
 		instanceData.V1.VendorData.CloudInitBaseURL = clusterDefaults.BaseURL
 	}
 
+	// Set Instance metadata
+	instanceData.V1.VendorData.Instance.Labels = instanceInfo.Metadata.Labels
+	instanceData.V1.VendorData.Instance.Annotations = instanceInfo.Metadata.Annotations
+
 	// Add group data to vendor data (all memberships)
 	if len(groups) > 0 {
 		instanceData.V1.VendorData.Groups = make(map[string]map[string]any)
@@ -244,7 +258,7 @@ func generateMetaData(smd smdclient.SMDClient, component *smdclient.Component, g
 
 			groupMeta["description"] = groupData.Spec.Description
 			for k, v := range groupData.Spec.MetaData {
-				groupMeta[k] = v
+				groupMeta[k] = wholeNumbers(v)
 			}
 			instanceData.V1.VendorData.Groups[groupName] = groupMeta
 		}
@@ -253,15 +267,36 @@ func generateMetaData(smd smdclient.SMDClient, component *smdclient.Component, g
 	// Add network interface information from SMD
 	nics, _ := smd.EthernetNICInfo(component.ID)
 	ifaces, _ := smd.EthernetInterfaces(component.ID)
-	if len(nics) > 0 && len(ifaces) > 0 {
-		instanceData.V1.VendorData.Interfaces = buildInterfacesArray(nics, ifaces)
-	}
+	instanceData.V1.VendorData.Interfaces = buildAllInterfacesArray(nics, ifaces)
 
-	// A deployed NoCloud template uses instance_data.vendor_data. Keep the
-	// equivalent versioned path for existing templates.
-	instanceData.VendorData = instanceData.V1.VendorData
 	metadata.InstanceData = instanceData
 	return metadata
+}
+
+// wholeNumbers returns v with every whole float64 in it as an int64. Stored
+// resources are JSON, which decodes all numbers to float64, and YAML would then
+// write 1000000 as 1e+06, which cloud-init reads as a string.
+func wholeNumbers(v any) any {
+	switch typed := v.(type) {
+	case float64:
+		const maxExact = 1 << 53
+		if typed == math.Trunc(typed) && math.Abs(typed) <= maxExact {
+			return int64(typed)
+		}
+	case []any:
+		out := make([]any, len(typed))
+		for i := range typed {
+			out[i] = wholeNumbers(typed[i])
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(typed))
+		for k := range typed {
+			out[k] = wholeNumbers(typed[k])
+		}
+		return out
+	}
+	return v
 }
 
 func buildTemplateContext(metadata MetaData) map[string]any {
@@ -291,6 +326,7 @@ func buildTemplateContext(metadata MetaData) map[string]any {
 		"mac":                 v1.VendorData.MAC,
 		"interfaces":          v1.VendorData.Interfaces,
 		"groups":              v1.VendorData.Groups,
+		"instance":            v1.VendorData.Instance,
 	}
 
 	ctx["vendor_data"] = vendorData
@@ -347,7 +383,7 @@ func buildInterfacesArray(nics []smdclient.EthernetNIC, ifaces []smdclient.Ether
 	// Create a map of MAC -> interface for quick lookup
 	ifaceMap := make(map[string]*smdclient.EthernetInterface)
 	for i := range ifaces {
-		ifaceMap[ifaces[i].MACAddress] = &ifaces[i]
+		ifaceMap[macKey(ifaces[i].MACAddress)] = &ifaces[i]
 	}
 
 	var result []map[string]any
@@ -361,22 +397,8 @@ func buildInterfacesArray(nics []smdclient.EthernetNIC, ifaces []smdclient.Ether
 		}
 
 		// Look up IP and network information from EthernetInterface
-		if iface, ok := ifaceMap[nic.MACAddress]; ok {
-			if len(iface.IPAddresses) > 0 {
-				ifaceData["ip"] = iface.IPAddresses[0].IPAddress
-				ifaceData["network"] = iface.IPAddresses[0].Network
-				// Include all IP addresses if multiple are assigned
-				if len(iface.IPAddresses) > 1 {
-					var ipAddrs []map[string]string
-					for _, ipMap := range iface.IPAddresses {
-						ipAddrs = append(ipAddrs, map[string]string{
-							"ip":      ipMap.IPAddress,
-							"network": ipMap.Network,
-						})
-					}
-					ifaceData["ip_addresses"] = ipAddrs
-				}
-			}
+		if iface, ok := ifaceMap[macKey(nic.MACAddress)]; ok {
+			addAddresses(ifaceData, iface)
 		}
 
 		result = append(result, ifaceData)
@@ -385,18 +407,67 @@ func buildInterfacesArray(nics []smdclient.EthernetNIC, ifaces []smdclient.Ether
 	return result
 }
 
+// buildAllInterfacesArray is buildInterfacesArray plus the interfaces that SMD
+// knows only from an EthernetInterface record. Those follow the Redfish NICs,
+// so the names of the NICs don't change, and have no Redfish fields.
+func buildAllInterfacesArray(nics []smdclient.EthernetNIC, ifaces []smdclient.EthernetInterface) []map[string]any {
+	result := buildInterfacesArray(nics, ifaces)
+	seen := make(map[string]bool, len(nics)+len(ifaces))
+	for _, nic := range nics {
+		seen[macKey(nic.MACAddress)] = true
+	}
+	for i := range ifaces {
+		key := macKey(ifaces[i].MACAddress)
+		if key == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		ifaceData := map[string]any{
+			"name":        fmt.Sprintf("eth%d", len(result)),
+			"mac":         ifaces[i].MACAddress,
+			"description": ifaces[i].Description,
+		}
+		addAddresses(ifaceData, &ifaces[i])
+		result = append(result, ifaceData)
+	}
+	return result
+}
+
+// macKey returns mac in a form that compares equal however it was written.
+func macKey(mac string) string {
+	return strings.ToLower(strings.NewReplacer(":", "", "-", "").Replace(mac))
+}
+
+// addAddresses adds the IP and network information of iface to ifaceData.
+func addAddresses(ifaceData map[string]any, iface *smdclient.EthernetInterface) {
+	if len(iface.IPAddresses) == 0 {
+		return
+	}
+	ifaceData["ip"] = iface.IPAddresses[0].IPAddress
+	ifaceData["network"] = iface.IPAddresses[0].Network
+	// Include all IP addresses if multiple are assigned
+	if len(iface.IPAddresses) > 1 {
+		var ipAddrs []map[string]string
+		for _, ipMap := range iface.IPAddresses {
+			ipAddrs = append(ipAddrs, map[string]string{
+				"ip":      ipMap.IPAddress,
+				"network": ipMap.Network,
+			})
+		}
+		ifaceData["ip_addresses"] = ipAddrs
+	}
+}
+
 // NetworkConfigHandler returns network configuration for the requesting node
 // Implements the /network-config endpoint for NoCloud datasource
 func NetworkConfigHandler(smd smdclient.SMDClient, store Store) http.HandlerFunc { //nolint:revive
 	return func(w http.ResponseWriter, r *http.Request) {
 		// Get component ID from requesting IP
-		ip := getActualRequestIP(r)
+		ip := requestip.Client(r)
 		log.Debug().Msgf("Network-config request from IP: %s", ip)
 
-		id, err := resolveRequestComponentID(smd, ip)
+		id, err := resolveRequestComponentID(w, smd, ip)
 		if err != nil {
-			log.Error().Err(err).Msgf("Failed to get component ID from IP %s", ip)
-			http.Error(w, "node not found", http.StatusNotFound)
 			return
 		}
 
@@ -431,7 +502,6 @@ func NetworkConfigHandler(smd smdclient.SMDClient, store Store) http.HandlerFunc
 				"type":        "physical",
 				"name":        iface["name"],
 				"mac_address": iface["mac"],
-				"description": iface["description"],
 			}
 
 			// Add subnets with static IP if available
@@ -465,12 +535,17 @@ func NetworkConfigHandler(smd smdclient.SMDClient, store Store) http.HandlerFunc
 	}
 }
 
+// emptyCloudConfig is a cloud-config that sets nothing. The explicit empty
+// mapping matters: a document with only the header parses as null, which
+// cloud-init reports as "empty cloud config" and finishes degraded.
+const emptyCloudConfig = "#cloud-config\n{}\n"
+
 // UserDataHandler returns user-data for the requesting node
 // For OpenCHAMI, this is always blank to preserve user override capability
 func UserDataHandler(w http.ResponseWriter, r *http.Request) { //nolint: revive
 	w.Header().Set("Content-Type", "text/cloud-config")
 	w.WriteHeader(http.StatusOK)
-	if _, err := w.Write([]byte("#cloud-config\n")); err != nil {
+	if _, err := w.Write([]byte(emptyCloudConfig)); err != nil {
 		log.Error().Err(err).Msg("Failed to write response")
 	}
 }
@@ -479,21 +554,20 @@ func UserDataHandler(w http.ResponseWriter, r *http.Request) { //nolint: revive
 func VendorDataHandler(smd smdclient.SMDClient, store Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		// Get component ID from requesting IP
-		ip := getActualRequestIP(r)
+		ip := requestip.Client(r)
 		log.Debug().Msgf("Vendor-data request from IP: %s", ip)
 
-		id, err := resolveRequestComponentID(smd, ip)
+		id, err := resolveRequestComponentID(w, smd, ip)
 		if err != nil {
-			log.Error().Err(err).Msgf("Failed to get component ID from IP %s", ip)
-			http.Error(w, "node not found", http.StatusNotFound)
 			return
 		}
 
 		// Get group memberships
 		groups, err := smd.GroupMembership(id)
 		if err != nil {
-			log.Warn().Err(err).Msgf("Failed to get group membership for %s, returning empty include list", id)
-			groups = []string{}
+			log.Warn().Err(err).Str("component", id).Msg("Failed to get group membership")
+			writeSMDLookupError(w, err, "group membership temporarily unavailable")
+			return
 		}
 
 		// Get base URL
@@ -540,19 +614,20 @@ func VendorDataHandler(smd smdclient.SMDClient, store Store) http.HandlerFunc {
 	}
 }
 
+// GroupUserDataRoute matches the full filename so group names can contain dots.
+const GroupUserDataRoute = `/{groupFile:[^/]+\.yaml}`
+
 // GroupUserDataHandler returns group-specific cloud-config with template rendering
 func GroupUserDataHandler(smd smdclient.SMDClient, store Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		groupName := chi.URLParam(r, "group")
+		groupName := strings.TrimSuffix(chi.URLParam(r, "groupFile"), ".yaml")
 
 		// Get component ID from requesting IP
-		ip := getActualRequestIP(r)
+		ip := requestip.Client(r)
 		log.Debug().Msgf("Group user-data request from IP: %s for group: %s", ip, groupName)
 
-		id, err := resolveRequestComponentID(smd, ip)
+		id, err := resolveRequestComponentID(w, smd, ip)
 		if err != nil {
-			log.Error().Err(err).Msgf("Failed to get component ID from IP %s", ip)
-			http.Error(w, "node not found", http.StatusNotFound)
 			return
 		}
 
@@ -560,7 +635,7 @@ func GroupUserDataHandler(smd smdclient.SMDClient, store Store) http.HandlerFunc
 		groups, err := smd.GroupMembership(id)
 		if err != nil {
 			log.Error().Err(err).Msgf("Failed to get group membership for %s", id)
-			http.Error(w, "failed to verify group membership", http.StatusInternalServerError)
+			writeSMDLookupError(w, err, "group membership temporarily unavailable")
 			return
 		}
 
@@ -576,7 +651,7 @@ func GroupUserDataHandler(smd smdclient.SMDClient, store Store) http.HandlerFunc
 			log.Warn().Err(err).Msgf("No data for group %s, returning empty cloud-config", groupName)
 			w.Header().Set("Content-Type", "text/cloud-config")
 			w.WriteHeader(http.StatusOK)
-			w.Write([]byte("#cloud-config\n")) //nolint: errcheck
+			w.Write([]byte(emptyCloudConfig)) //nolint: errcheck
 			return
 		}
 
@@ -584,7 +659,7 @@ func GroupUserDataHandler(smd smdclient.SMDClient, store Store) http.HandlerFunc
 		component, err := smd.ComponentInformation(id)
 		if err != nil {
 			log.Error().Err(err).Msgf("Failed to get component information for %s", id)
-			http.Error(w, "component information not available", http.StatusInternalServerError)
+			writeSMDLookupError(w, err, "component information not available")
 			return
 		}
 
@@ -596,7 +671,7 @@ func GroupUserDataHandler(smd smdclient.SMDClient, store Store) http.HandlerFunc
 		metadata := generateMetaData(smd, component, groups, bootIP, bootMAC, store)
 		merged := buildTemplateContext(metadata)
 		for k, v := range groupData.Spec.MetaData {
-			merged[k] = v
+			merged[k] = wholeNumbers(v)
 		}
 
 		w.Header().Set("Content-Type", "text/cloud-config")

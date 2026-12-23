@@ -24,11 +24,15 @@ func registerCustomServerIntegrations(serverCtx context.Context, r chi.Router) e
 	}
 
 	wgController := setupWireGuardController()
+	wireGuardOnly := viper.GetBool("wireguard_only")
+	if wireGuardOnly && wgController == nil {
+		return fmt.Errorf("wireguard_only requires a working WireGuard controller")
+	}
 
 	currentWGController = wgController
 	if wgController != nil {
 		r.Use(wireGuardControllerMiddleware(wgController))
-		if viper.GetBool("wireguard_only") {
+		if wireGuardOnly {
 			r.Use(wireGuardOnlyMiddleware(wgController))
 		}
 	}
@@ -48,7 +52,8 @@ func registerCustomServerIntegrations(serverCtx context.Context, r chi.Router) e
 		registerWireGuardRoutes(r, wgController, smdClient)
 	}
 
-	RegisterCloudInitRoutes(r, smdClient, storeAdapter)
+	registerPhoneHomeRoute(r, wgController, smdClient)
+	RegisterCloudInitRoutes(r, smdClient, storeAdapter, viper.GetBool("enable_network_config"))
 	if smdRuntime.startWorkers != nil {
 		smdRuntime.startWorkers(serverCtx)
 	}

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/spf13/pflag"
 	"github.com/spf13/viper"
 )
 
@@ -62,6 +63,43 @@ func TestInitConfigLoadsConfigFileAndEnvOverrides(t *testing.T) {
 	}
 }
 
+func TestInitConfigWithKubernetesServiceLinks(t *testing.T) {
+	previousFile, previousConfig, previousErr := cfgFile, config, configReadErr
+	t.Cleanup(func() { cfgFile, config, configReadErr = previousFile, previousConfig, previousErr })
+	cfgFile = filepath.Join(t.TempDir(), "server.yaml")
+	if err := os.WriteFile(cfgFile, []byte("port: 9191\njwks_url: https://issuer.test/jwks\njwt_issuer: https://issuer.test\njwt_audience: metadata-service\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("METADATA_SERVICE_SERVICE_HOST", "10.96.0.42")
+	t.Setenv("METADATA_SERVICE_SERVICE_PORT", "8080")
+	t.Setenv("METADATA_SERVICE_SERVICE_PORT_HTTP", "8080")
+	t.Setenv("METADATA_SERVICE_PORT_8080_TCP_ADDR", "10.96.0.42")
+	for _, tt := range []struct {
+		port string
+		want int
+	}{
+		{"tcp://10.96.0.42:8080", 9191},
+		{"tcp://[fd00::42]:8080", 9191},
+		{"9292", 9292},
+	} {
+		t.Run(tt.port, func(t *testing.T) {
+			viper.Reset()
+			t.Cleanup(viper.Reset)
+			t.Setenv("METADATA_SERVICE_PORT", tt.port)
+			initConfig()
+			if configReadErr != nil {
+				t.Fatal(configReadErr)
+			}
+			if config.Port != tt.want {
+				t.Errorf("port = %d, want %d", config.Port, tt.want)
+			}
+			if _, err := loadInboundSecurityConfig(viper.GetViper(), false); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestInitConfigLoadsConfigFromUserConfigDir(t *testing.T) {
 	viper.Reset()
 	t.Cleanup(viper.Reset)
@@ -104,6 +142,50 @@ func TestInitConfigLoadsConfigFromUserConfigDir(t *testing.T) {
 	}
 	if used := viper.ConfigFileUsed(); used != cfgPath {
 		t.Fatalf("expected user config file %q, got %q", cfgPath, used)
+	}
+}
+
+func TestMetricsConfigurationAndMainRoute(t *testing.T) {
+	previousFile, previousConfig := cfgFile, config
+	t.Cleanup(func() { cfgFile, config = previousFile, previousConfig })
+	for _, tt := range []struct {
+		name, yaml, env, flag string
+		wantStatus            int
+		wantDedicated         bool
+	}{
+		{name: "unset", yaml: "{}\n", wantStatus: http.StatusOK},
+		{name: "file disables both", yaml: "enable_metrics: false\n", wantStatus: http.StatusNotFound},
+		{name: "environment overrides file", yaml: "enable_metrics: true\n", env: "false", wantStatus: http.StatusNotFound},
+		{name: "flag overrides environment", yaml: "enable_metrics: false\n", env: "false", flag: "true", wantStatus: http.StatusOK, wantDedicated: true},
+		{name: "explicit false flag", yaml: "enable_metrics: true\n", env: "true", flag: "false", wantStatus: http.StatusNotFound},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			viper.Reset()
+			t.Cleanup(viper.Reset)
+			t.Setenv("METADATA_SERVICE_ENABLE_METRICS", tt.env)
+			cfgFile = filepath.Join(t.TempDir(), "server.yaml")
+			if err := os.WriteFile(cfgFile, []byte(tt.yaml), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			flags := pflag.NewFlagSet("metrics-test", pflag.ContinueOnError)
+			flags.Bool("enable-metrics", false, "")
+			if tt.flag != "" {
+				if err := flags.Set("enable-metrics", tt.flag); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := bindFlagsWithUnderscoreKeys(viper.GetViper(), flags); err != nil {
+				t.Fatal(err)
+			}
+			initConfig()
+			r := newFeatureRouterWithConfig(t, config, func(context.Context, chi.Router) error { return nil })
+			if got := serveForTest(r, http.MethodGet, "/metrics", "").Code; got != tt.wantStatus {
+				t.Errorf("GET /metrics returned %d, want %d", got, tt.wantStatus)
+			}
+			if config.EnableMetrics != tt.wantDedicated {
+				t.Errorf("dedicated listener enabled = %t, want %t", config.EnableMetrics, tt.wantDedicated)
+			}
+		})
 	}
 }
 
@@ -183,7 +265,9 @@ func TestRunServerStartsAndShutsDownGracefully(t *testing.T) {
 		ReadTimeout:  1,
 		WriteTimeout: 1,
 		IdleTimeout:  1,
-		DataDir:      t.TempDir(),
+		GeneratedFeatureConfig: GeneratedFeatureConfig{
+			DataDir: t.TempDir(),
+		},
 	}
 
 	origNotify := notifyShutdownSignals
@@ -206,7 +290,7 @@ func TestRunServerStartsAndShutsDownGracefully(t *testing.T) {
 
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- runServer(nil, nil)
+		errCh <- serveHTTP(context.Background(), inboundSecurityConfig{InsecureDevelopment: true})
 	}()
 
 	time.Sleep(200 * time.Millisecond)

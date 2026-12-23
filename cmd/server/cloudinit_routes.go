@@ -7,6 +7,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/http"
 
 	"github.com/go-chi/chi/v5"
 	cloudinitv1 "github.com/openchami/metadata-service/apis/cloud-init.openchami.io/v1"
@@ -106,6 +107,7 @@ func (s *StorageAdapter) GetInstanceInfo(id string) (*handlers.InstanceInfo, err
 		Hostname:         ii.Spec.Hostname,
 		CloudInitBaseURL: ii.Spec.CloudInitBaseURL,
 		PublicKeys:       ii.Spec.PublicKeys,
+		Metadata:         ii.Metadata,
 	}, nil
 }
 
@@ -127,11 +129,18 @@ func (s *StorageAdapter) GetGroupData(name string) (*cloudinitv1.Group, error) {
 }
 
 // RegisterCloudInitRoutes registers the cloud-init metadata server endpoints
-func RegisterCloudInitRoutes(r chi.Router, smd smdclient.SMDClient, store handlers.Store) {
+func RegisterCloudInitRoutes(r chi.Router, smd smdclient.SMDClient, store handlers.Store, enableNetworkConfig bool) {
 	// Cloud-init metadata endpoints
 	r.Get("/meta-data", handlers.MetaDataHandler(smd, store))
 	r.Get("/user-data", handlers.UserDataHandler)
 	r.Get("/vendor-data", handlers.VendorDataHandler(smd, store))
-	r.Get("/network-config", handlers.NetworkConfigHandler(smd, store))
-	r.Get("/{group}.yaml", handlers.GroupUserDataHandler(smd, store))
+	if enableNetworkConfig {
+		r.Get("/network-config", handlers.NetworkConfigHandler(smd, store))
+	} else {
+		r.Get("/network-config", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/cloud-config")
+			w.WriteHeader(http.StatusOK)
+		})
+	}
+	r.Get(handlers.GroupUserDataRoute, handlers.GroupUserDataHandler(smd, store))
 }

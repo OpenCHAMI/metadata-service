@@ -7,12 +7,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net"
 	"reflect"
 	"strings"
 
 	"github.com/openchami/fabrica/pkg/reconcile"
 	v1 "github.com/openchami/metadata-service/apis/cloud-init.openchami.io/v1"
+	"github.com/openchami/metadata-service/pkg/notifications"
+	"github.com/openchami/metadata-service/pkg/wireguard"
 )
 
 const (
@@ -53,8 +56,9 @@ func (r *WireGuardPeerReconciler) Reconcile(ctx context.Context, resource interf
 		return reconcile.Result{}, fmt.Errorf("decode WireGuardPeer: %w", err)
 	}
 
-	if strings.TrimSpace(peer.Spec.PublicKey) == "" {
-		return reconcile.Result{}, r.updateStatus(ctx, peer, wireGuardPeerPhaseError, "public_key is required", false)
+	publicKey, err := wireguard.NormalizePublicKey(peer.Spec.PublicKey)
+	if err != nil {
+		return reconcile.Result{}, r.updateStatus(ctx, peer, wireGuardPeerPhaseError, err.Error(), false)
 	}
 	if _, _, err := net.ParseCIDR(peer.Spec.AllowedIP); err != nil {
 		return reconcile.Result{}, r.updateStatus(ctx, peer, wireGuardPeerPhaseError, fmt.Sprintf("invalid allowed_ip %q: %v", peer.Spec.AllowedIP, err), false)
@@ -67,7 +71,7 @@ func (r *WireGuardPeerReconciler) Reconcile(ctx context.Context, resource interf
 		return reconcile.Result{}, nil
 	}
 
-	if err := r.controller.UpsertPeer(peer.Metadata.UID, peer.Spec.PublicKey, peer.Spec.AllowedIP); err != nil {
+	if err := r.controller.UpsertPeer(peer.Metadata.UID, publicKey, peer.Spec.AllowedIP); err != nil {
 		statusErr := r.updateStatus(ctx, peer, wireGuardPeerPhaseError, fmt.Sprintf("failed to upsert peer: %v", err), false)
 		if statusErr != nil {
 			return reconcile.Result{}, fmt.Errorf("upsert peer: %w (status update failed: %v)", err, statusErr)
@@ -83,16 +87,30 @@ func (r *WireGuardPeerReconciler) Reconcile(ctx context.Context, resource interf
 }
 
 // Delete removes a WireGuard peer from controller state.
-func (r *WireGuardPeerReconciler) Delete(_ context.Context, uid string) error {
-	if !r.controllerConfigured() || uid == "" {
+func (r *WireGuardPeerReconciler) Delete(ctx context.Context, uid string) error {
+	if uid == "" {
 		return nil
 	}
-
-	if err := r.controller.RemovePeerByID(uid); err != nil {
-		if isPeerNotFound(err) {
-			return nil
+	details := notifications.ShutdownFromContext(ctx, uid)
+	details.Outcome = "skipped_controller_disabled"
+	var removeErr error
+	if r.controllerConfigured() {
+		removeErr = r.controller.RemovePeerByID(uid)
+		switch {
+		case removeErr == nil:
+			details.Outcome = "removed"
+		case isPeerNotFound(removeErr):
+			details.Outcome = "already_absent"
+			removeErr = nil
+		default:
+			details.Outcome = "failed"
 		}
-		return fmt.Errorf("remove peer %q: %w", uid, err)
+	}
+	if _, err := notifications.Emit(ctx, notifications.WireGuardShutdown, "wireguardpeers/"+uid, details); err != nil {
+		log.Printf("WireGuard shutdown notification enqueue failed: %v", err)
+	}
+	if removeErr != nil {
+		return fmt.Errorf("remove peer %q: %w", uid, removeErr)
 	}
 	return nil
 }

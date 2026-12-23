@@ -12,6 +12,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
+	"sync"
 	"testing"
 	"time"
 
@@ -34,6 +36,7 @@ const (
 func TestWGInitNoController(t *testing.T) {
 	router := chi.NewRouter()
 	registerWireGuardRoutes(router, nil, nil)
+	registerPhoneHomeRoute(router, nil, nil)
 
 	body := bytes.NewBufferString(`{"public_key":"` + testPublicKeyA + `"}`)
 	req := httptest.NewRequest("POST", "/wg-init", body)
@@ -44,32 +47,33 @@ func TestWGInitNoController(t *testing.T) {
 	}
 }
 
-func TestPhoneHomeNoController(t *testing.T) {
+func TestPhoneHomeWithoutWireGuardAcceptsReport(t *testing.T) {
 	router := chi.NewRouter()
 	registerWireGuardRoutes(router, nil, nil)
+	registerPhoneHomeRoute(router, nil, nil)
 
 	req := httptest.NewRequest("POST", "/phone-home/node1", nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
-	if w.Code != http.StatusServiceUnavailable {
-		t.Fatalf("expected 503, got %d", w.Code)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", w.Code)
 	}
 }
 
-func TestWireGuardPeerUIDFromPublicKeyDeterministic(t *testing.T) {
+func TestLegacyWireGuardPeerUIDDeterministic(t *testing.T) {
 	t.Parallel()
 
-	uidA1, err := wireGuardPeerUIDFromPublicKey(testPublicKeyA)
+	uidA1, err := legacyWireGuardPeerUID(testPublicKeyA)
 	if err != nil {
-		t.Fatalf("wireGuardPeerUIDFromPublicKey() failed: %v", err)
+		t.Fatalf("legacyWireGuardPeerUID() failed: %v", err)
 	}
-	uidA2, err := wireGuardPeerUIDFromPublicKey(testPublicKeyA)
+	uidA2, err := legacyWireGuardPeerUID(testPublicKeyA)
 	if err != nil {
-		t.Fatalf("wireGuardPeerUIDFromPublicKey() failed: %v", err)
+		t.Fatalf("legacyWireGuardPeerUID() failed: %v", err)
 	}
-	uidB, err := wireGuardPeerUIDFromPublicKey(testPublicKeyB)
+	uidB, err := legacyWireGuardPeerUID(testPublicKeyB)
 	if err != nil {
-		t.Fatalf("wireGuardPeerUIDFromPublicKey() failed: %v", err)
+		t.Fatalf("legacyWireGuardPeerUID() failed: %v", err)
 	}
 
 	if uidA1 != uidA2 {
@@ -80,20 +84,21 @@ func TestWireGuardPeerUIDFromPublicKeyDeterministic(t *testing.T) {
 	}
 }
 
-func TestWireGuardPeerUIDFromPublicKeyRejectsInvalidKey(t *testing.T) {
+func TestLegacyWireGuardPeerUIDRejectsInvalidKey(t *testing.T) {
 	t.Parallel()
 
-	if _, err := wireGuardPeerUIDFromPublicKey("not-base64"); err == nil {
+	if _, err := legacyWireGuardPeerUID("not-base64"); err == nil {
 		t.Fatal("expected invalid public key error")
 	}
 }
 
 func TestWGInitIdempotentForSamePublicKey(t *testing.T) {
-	initTestStorageBackend(t)
+	initWGInitTest(t)
 
 	router := chi.NewRouter()
 	controller := newTestWireGuardController(t)
 	registerWireGuardRoutes(router, controller, nil)
+	registerPhoneHomeRoute(router, controller, nil)
 
 	first := callWGInit(t, router, testPublicKeyA, "10.0.0.8:1234")
 	if first.Code != http.StatusAccepted {
@@ -122,11 +127,12 @@ func TestWGInitIdempotentForSamePublicKey(t *testing.T) {
 }
 
 func TestWGInitPersistsWireGuardPeer(t *testing.T) {
-	initTestStorageBackend(t)
+	initWGInitTest(t)
 
 	router := chi.NewRouter()
 	controller := newTestWireGuardController(t)
 	registerWireGuardRoutes(router, controller, nil)
+	registerPhoneHomeRoute(router, controller, nil)
 
 	response := callWGInit(t, router, testPublicKeyB, "10.0.0.10:1234")
 	if response.Code != http.StatusAccepted {
@@ -149,21 +155,208 @@ func TestWGInitPersistsWireGuardPeer(t *testing.T) {
 	}
 }
 
+func TestWGInitAssignsTypeIDToNewPeer(t *testing.T) {
+	initWGInitTest(t)
+
+	router := chi.NewRouter()
+	registerWireGuardRoutes(router, newTestWireGuardController(t), nil)
+
+	payload := decodeWGInitResponse(t, callWGInit(t, router, testPublicKeyA, "10.0.0.8:1234"))
+
+	if !typeIDPeerUID.MatchString(payload.PeerUID) {
+		t.Fatalf("expected TypeID peer UID matching %s, got %q", typeIDPeerUID, payload.PeerUID)
+	}
+	legacyUID, err := legacyWireGuardPeerUID(testPublicKeyA)
+	if err != nil {
+		t.Fatalf("legacyWireGuardPeerUID() failed: %v", err)
+	}
+	if _, err := storage.LoadWireGuardPeer(context.Background(), legacyUID); !errors.Is(err, fabricaStorage.ErrNotFound) {
+		t.Fatalf("expected no peer under legacy UID %q, got err=%v", legacyUID, err)
+	}
+}
+
+func TestWGInitReturnsExistingLegacyPeer(t *testing.T) {
+	initWGInitTest(t)
+
+	router := chi.NewRouter()
+	registerWireGuardRoutes(router, newTestWireGuardController(t), nil)
+
+	legacyUID, err := legacyWireGuardPeerUID(testPublicKeyA)
+	if err != nil {
+		t.Fatalf("legacyWireGuardPeerUID() failed: %v", err)
+	}
+	saveWireGuardPeerFixture(t, legacyUID, "node-a", testPublicKeyA, "100.97.0.42/32")
+
+	payload := decodeWGInitResponse(t, callWGInit(t, router, testPublicKeyA, "10.0.0.8:1234"))
+
+	if payload.PeerUID != legacyUID {
+		t.Fatalf("expected existing legacy UID %q, got %q", legacyUID, payload.PeerUID)
+	}
+	if payload.ClientVPNIP != "100.97.0.42" {
+		t.Fatalf("expected existing VPN IP 100.97.0.42, got %q", payload.ClientVPNIP)
+	}
+	assertWireGuardPeerCount(t, 1)
+}
+
+func TestWGInitReturnsPeerCreatedThroughAPI(t *testing.T) {
+	initWGInitTest(t)
+
+	router := chi.NewRouter()
+	smd := smdclient.NewMockSMDClient()
+	const componentID = "x1000c0s0b0n0"
+	smd.AddComponent(&smdclient.Component{ID: componentID, IP: "10.0.0.9", NID: 1000})
+	smd.AddComponent(&smdclient.Component{ID: "x1000c0s0b0n1", IP: "10.0.0.10", NID: 1001})
+	registerWireGuardRoutes(router, newTestWireGuardController(t), smd)
+	RegisterCloudInitRoutes(router, smd, NewStorageAdapter(), false)
+
+	// Peers created through /wireguardpeers keep the key as the client sent it,
+	// which may be an equivalent but unnormalized encoding.
+	const apiUID = "wireguardpeer_01jbz7t1v3e8x9q2w4r6y8a0cd"
+	saveWireGuardPeerFixture(t, apiUID, "node-b", "  "+testPublicKeyB+"\n", "100.97.0.43/32")
+
+	payload := decodeWGInitResponse(t, callWGInit(t, router, testPublicKeyB, "10.0.0.9:1234"))
+
+	if payload.PeerUID != apiUID {
+		t.Fatalf("expected API-created peer UID %q, got %q", apiUID, payload.PeerUID)
+	}
+	if payload.ClientVPNIP != "100.97.0.43" {
+		t.Fatalf("expected existing VPN IP 100.97.0.43, got %q", payload.ClientVPNIP)
+	}
+	metadata := httptest.NewRequest(http.MethodGet, "/meta-data", nil)
+	metadata.RemoteAddr = payload.ClientVPNIP + ":1234"
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, metadata)
+	if w.Code != http.StatusOK || !bytes.Contains(w.Body.Bytes(), []byte("instance-id: "+componentID)) {
+		t.Fatalf("expected metadata for %s over the reused VPN address, got %d %s", componentID, w.Code, w.Body)
+	}
+
+	conflict := callWGInit(t, router, testPublicKeyB, "10.0.0.10:1234")
+	if conflict.Code != http.StatusConflict {
+		t.Fatalf("expected an owner conflict, got %d %s", conflict.Code, conflict.Body)
+	}
+	if owner, err := smd.IDfromWGIP(payload.ClientVPNIP); err != nil || owner != componentID {
+		t.Fatalf("reused VPN mapping changed owner to %q: %v", owner, err)
+	}
+	assertWireGuardPeerCount(t, 1)
+}
+
+func TestWGInitPicksOldestPeerWhenKeyIsDuplicated(t *testing.T) {
+	initWGInitTest(t)
+
+	router := chi.NewRouter()
+	registerWireGuardRoutes(router, newTestWireGuardController(t), nil)
+
+	const (
+		olderUID = "wireguardpeer_01jbz7t1v3e8x9q2w4r6y8a0cd"
+		newerUID = "wireguardpeer_01jbz7t1v3e8x9q2w4r6y8a0ce"
+	)
+	saveWireGuardPeerFixtureAt(t, newerUID, "node-new", testPublicKeyA, "100.97.0.51/32", time.Now().UTC())
+	saveWireGuardPeerFixtureAt(t, olderUID, "node-old", testPublicKeyA, "100.97.0.50/32", time.Now().UTC().Add(-time.Hour))
+
+	for range 3 {
+		payload := decodeWGInitResponse(t, callWGInit(t, router, testPublicKeyA, "10.0.0.8:1234"))
+		if payload.PeerUID != olderUID {
+			t.Fatalf("expected oldest peer UID %q, got %q", olderUID, payload.PeerUID)
+		}
+	}
+}
+
+func TestWGInitConcurrentCallsCreateOnePeer(t *testing.T) {
+	initWGInitTest(t)
+
+	router := chi.NewRouter()
+	registerWireGuardRoutes(router, newTestWireGuardController(t), nil)
+
+	const callers = 16
+	responses := make([]wgInitResponse, callers)
+	var wg sync.WaitGroup
+	for i := range callers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			w := callWGInit(t, router, testPublicKeyA, fmt.Sprintf("10.0.0.%d:1234", i+1))
+			if w.Code != http.StatusAccepted {
+				t.Errorf("caller %d: expected 202, got %d: %s", i, w.Code, w.Body.String())
+				return
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &responses[i]); err != nil {
+				t.Errorf("caller %d: decode response: %v", i, err)
+			}
+		}()
+	}
+	wg.Wait()
+	if t.Failed() {
+		return
+	}
+
+	for i, resp := range responses[1:] {
+		if resp.PeerUID != responses[0].PeerUID || resp.ClientVPNIP != responses[0].ClientVPNIP {
+			t.Fatalf("caller %d got %q/%q, caller 0 got %q/%q",
+				i+1, resp.PeerUID, resp.ClientVPNIP, responses[0].PeerUID, responses[0].ClientVPNIP)
+		}
+	}
+	assertWireGuardPeerCount(t, 1)
+}
+
+func TestKeyedMutexSerializesSameKeyAndReleasesEntries(t *testing.T) {
+	t.Parallel()
+
+	var km keyedMutex
+	unlockA := km.lock("a")
+
+	// A different key must not block.
+	unlockB := km.lock("b")
+	unlockB()
+
+	acquired := make(chan struct{})
+	released := make(chan struct{})
+	go func() {
+		unlock := km.lock("a")
+		close(acquired)
+		unlock()
+		close(released)
+	}()
+
+	select {
+	case <-acquired:
+		t.Fatal("second lock on the same key acquired while the first was held")
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	unlockA()
+	select {
+	case <-released:
+	case <-time.After(5 * time.Second):
+		t.Fatal("second lock on the same key was never released")
+	}
+
+	km.mu.Lock()
+	defer km.mu.Unlock()
+	if len(km.locks) != 0 {
+		t.Fatalf("expected no lock entries after release, got %d", len(km.locks))
+	}
+}
+
 func TestPhoneHomeDeletesByUIDAndIsIdempotent(t *testing.T) {
+	newNotificationCapture(t)
 	initTestStorageBackend(t)
 
 	router := chi.NewRouter()
 	controller := newTestWireGuardController(t)
 	registerWireGuardRoutes(router, controller, nil)
+	registerPhoneHomeRoute(router, controller, nil)
 
-	uid, err := wireGuardPeerUIDFromPublicKey(testPublicKeyA)
+	uid, err := legacyWireGuardPeerUID(testPublicKeyA)
 	if err != nil {
-		t.Fatalf("wireGuardPeerUIDFromPublicKey() failed: %v", err)
+		t.Fatalf("legacyWireGuardPeerUID() failed: %v", err)
 	}
 	saveWireGuardPeerFixture(t, uid, "node-a", testPublicKeyA, "100.97.0.8/32")
+	if err := controller.UpsertPeer(uid, testPublicKeyA, "100.97.0.8/32"); err != nil {
+		t.Fatal(err)
+	}
 
 	request := httptest.NewRequest("POST", "/phone-home/"+uid, nil)
-	request.RemoteAddr = "10.0.0.8:1234"
+	request.RemoteAddr = "100.97.0.8:1234"
 	first := httptest.NewRecorder()
 	router.ServeHTTP(first, request)
 	if first.Code != http.StatusOK {
@@ -175,7 +368,7 @@ func TestPhoneHomeDeletesByUIDAndIsIdempotent(t *testing.T) {
 	}
 
 	secondReq := httptest.NewRequest("POST", "/phone-home/"+uid, nil)
-	secondReq.RemoteAddr = "10.0.0.8:1234"
+	secondReq.RemoteAddr = "100.97.0.8:1234"
 	second := httptest.NewRecorder()
 	router.ServeHTTP(second, secondReq)
 	if second.Code != http.StatusOK {
@@ -183,7 +376,7 @@ func TestPhoneHomeDeletesByUIDAndIsIdempotent(t *testing.T) {
 	}
 }
 
-func TestPhoneHomeResolvesUIDFromClientIPFallback(t *testing.T) {
+func TestPhoneHomeUnknownIDDoesNotDeleteCallerPeer(t *testing.T) {
 	initTestStorageBackend(t)
 
 	router := chi.NewRouter()
@@ -192,23 +385,24 @@ func TestPhoneHomeResolvesUIDFromClientIPFallback(t *testing.T) {
 	smd.AddComponent(&smdclient.Component{ID: "x1000c0s0b0n9", IP: "10.252.0.39"})
 	_ = smd.AddWGIP("x1000c0s0b0n9", "100.97.0.39")
 	registerWireGuardRoutes(router, controller, smd)
+	registerPhoneHomeRoute(router, controller, smd)
 
-	uid, err := wireGuardPeerUIDFromPublicKey(testPublicKeyB)
+	uid, err := legacyWireGuardPeerUID(testPublicKeyB)
 	if err != nil {
-		t.Fatalf("wireGuardPeerUIDFromPublicKey() failed: %v", err)
+		t.Fatalf("legacyWireGuardPeerUID() failed: %v", err)
 	}
 	saveWireGuardPeerFixture(t, uid, "node-b", testPublicKeyB, "100.97.0.39/32")
 
 	req := httptest.NewRequest("POST", "/phone-home/not-a-wireguardpeer-uid", nil)
-	req.RemoteAddr = "10.252.0.39:2000"
+	req.RemoteAddr = "100.97.0.39:2000"
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200 for phone-home fallback path, got %d", w.Code)
 	}
 
-	if _, err := storage.LoadWireGuardPeer(context.Background(), uid); !errors.Is(err, fabricaStorage.ErrNotFound) {
-		t.Fatalf("expected fallback path to delete resource, got err=%v", err)
+	if _, err := storage.LoadWireGuardPeer(context.Background(), uid); err != nil {
+		t.Fatalf("unknown ID must not delete caller peer: %v", err)
 	}
 }
 
@@ -223,10 +417,54 @@ func callWGInit(t *testing.T, router chi.Router, publicKey, remoteAddr string) *
 	return w
 }
 
+// typeIDPeerUID matches a WireGuardPeer TypeID UID.
+var typeIDPeerUID = regexp.MustCompile(`^wireguardpeer_[0-7][0-9a-hjkmnp-tv-z]{25}$`)
+
+// initWGInitTest gives the test a fresh file backend and registers the UID
+// prefixes that /wg-init needs to generate peer UIDs.
+func initWGInitTest(t *testing.T) {
+	t.Helper()
+
+	initTestStorageBackend(t)
+	if err := registerResourcePrefixesSafely(); err != nil {
+		t.Fatalf("registerResourcePrefixesSafely() failed: %v", err)
+	}
+}
+
+func decodeWGInitResponse(t *testing.T, w *httptest.ResponseRecorder) wgInitResponse {
+	t.Helper()
+
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 for wg-init call, got %d: %s", w.Code, w.Body.String())
+	}
+	var payload wgInitResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("failed to decode wg-init response: %v", err)
+	}
+	return payload
+}
+
+func assertWireGuardPeerCount(t *testing.T, want int) {
+	t.Helper()
+
+	uids, err := storage.ListWireGuardPeerUIDs(context.Background())
+	if err != nil {
+		t.Fatalf("ListWireGuardPeerUIDs() failed: %v", err)
+	}
+	if len(uids) != want {
+		t.Fatalf("expected %d stored WireGuard peers, got %d: %v", want, len(uids), uids)
+	}
+}
+
 func saveWireGuardPeerFixture(t *testing.T, uid, name, publicKey, allowedIP string) {
 	t.Helper()
 
-	now := time.Now().UTC()
+	saveWireGuardPeerFixtureAt(t, uid, name, publicKey, allowedIP, time.Now().UTC())
+}
+
+func saveWireGuardPeerFixtureAt(t *testing.T, uid, name, publicKey, allowedIP string, now time.Time) {
+	t.Helper()
+
 	peer := &v1.WireGuardPeer{
 		APIVersion: "v1",
 		Kind:       "WireGuardPeer",
@@ -328,6 +566,7 @@ func newTestWireGuardController(t *testing.T) *wireguard.Controller {
 }
 
 func TestWireGuardRoutesHappyPathWithSMDIntegration(t *testing.T) {
+	initWGInitTest(t)
 	controller := newTestController(t)
 	mockSMD := smdclient.NewMockSMDClient()
 	mockSMD.AddComponent(&smdclient.Component{
@@ -338,9 +577,10 @@ func TestWireGuardRoutesHappyPathWithSMDIntegration(t *testing.T) {
 
 	router := chi.NewRouter()
 	registerWireGuardRoutes(router, controller, mockSMD)
+	registerPhoneHomeRoute(router, controller, mockSMD)
 
 	req := httptest.NewRequest(http.MethodPost, "/wg-init", bytes.NewBufferString(`{"public_key":"`+testPublicKeyA+`"}`))
-	req.Header.Set("X-Forwarded-For", "10.0.0.7")
+	req.RemoteAddr = "10.0.0.7:1234"
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 
@@ -371,36 +611,10 @@ func TestWireGuardRoutesHappyPathWithSMDIntegration(t *testing.T) {
 	}
 
 	phoneHome := httptest.NewRequest(http.MethodPost, "/phone-home/x1000c0s0b0n0", nil)
-	phoneHome.Header.Set("X-Forwarded-For", "10.0.0.7")
+	phoneHome.RemoteAddr = "10.0.0.7:1234"
 	phoneHomeResp := httptest.NewRecorder()
 	router.ServeHTTP(phoneHomeResp, phoneHome)
 	if phoneHomeResp.Code != http.StatusOK {
 		t.Fatalf("expected 200 from phone-home, got %d", phoneHomeResp.Code)
 	}
-}
-
-func TestGetClientIPFromRequestParsesForwardingHeaders(t *testing.T) {
-	t.Run("xff first", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/wg-init", nil)
-		req.Header.Set("X-Forwarded-For", "10.9.8.7")
-		if got := getClientIPFromRequest(req); got != "10.9.8.7" {
-			t.Fatalf("expected X-Forwarded-For IP, got %q", got)
-		}
-	})
-
-	t.Run("forwarded fallback", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/wg-init", nil)
-		req.Header.Set("Forwarded", `for="192.0.2.44";proto=https`)
-		if got := getClientIPFromRequest(req); got != "192.0.2.44" {
-			t.Fatalf("expected Forwarded IP, got %q", got)
-		}
-	})
-
-	t.Run("remote addr fallback", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/wg-init", nil)
-		req.RemoteAddr = "203.0.113.9:12345"
-		if got := getClientIPFromRequest(req); got != "203.0.113.9" {
-			t.Fatalf("expected remote addr IP, got %q", got)
-		}
-	})
 }

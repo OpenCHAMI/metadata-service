@@ -25,7 +25,7 @@ import (
 const nestedNetworkTemplate = `## template: jinja
 #cloud-config
 write_files:
-{% for iface in ds.meta_data.instance_data.vendor_data.interfaces %}
+{% for iface in ds.meta_data.instance_data.v1.vendor_data.interfaces %}
   {% for ip_info in iface.ip_addresses %}
     {% if "10.22." in ip_info.ip %}
   - path: /etc/NetworkManager/system-connections/ibp22s0.nmconnection
@@ -47,7 +47,7 @@ write_files:
 
 const reportedNetworkTemplate = `#cloud-config
 write_files:
-{% for iface in ds.interfaces %}
+{% for iface in ds.meta_data.instance_data.v1.vendor_data.interfaces %}
   {% if "10.22." in ip_info.ip %}
   - path: /etc/NetworkManager/system-connections/ibp22s0.nmconnection
     permissions: '0600'
@@ -75,12 +75,13 @@ func TestGroupTemplateValidationHTTP(t *testing.T) {
 		`  {% if "10.22." in ip_info.ip %}`,
 		"  {% for ip_info in iface.ip_addresses %}\n    {% if \"10.22.\" in ip_info.ip %}", 1)
 	boundNetworkTemplate = strings.Replace(boundNetworkTemplate, "  {% endfor %}", "  {% endfor %}\n{% endfor %}", 1)
-	reportedMetadata := map[string]string{"cluster": "cardinal", "ip_info": "", "ip_info.ip": ""}
+	// Flat group metadata cannot bind a loop local or supply nested ip_info.ip.
+	reportedMetadata := map[string]any{"cluster": "cardinal", "ip_info": "", "ip_info.ip": ""}
 	tests := []struct {
 		name     string
 		group    string
 		template string
-		metadata map[string]string
+		metadata map[string]any
 		status   int
 		missing  string
 		required []string
@@ -88,13 +89,6 @@ func TestGroupTemplateValidationHTTP(t *testing.T) {
 		{
 			name:     "nested template with the NoCloud interface path",
 			template: nestedNetworkTemplate,
-			status:   http.StatusCreated,
-			required: []string{"ds", "ds.meta_data.instance_data.vendor_data.interfaces"},
-		},
-		{
-			name: "nested template with the versioned interface path",
-			template: strings.Replace(nestedNetworkTemplate, "instance_data.vendor_data",
-				"instance_data.v1.vendor_data", 1),
 			status:   http.StatusCreated,
 			required: []string{"ds", "ds.meta_data.instance_data.v1.vendor_data.interfaces"},
 		},
@@ -120,9 +114,9 @@ func TestGroupTemplateValidationHTTP(t *testing.T) {
 		{
 			name:     "issue 86 template with scoped ip_info",
 			template: boundNetworkTemplate,
-			metadata: map[string]string{"cluster": "cardinal"},
+			metadata: map[string]any{"cluster": "cardinal"},
 			status:   http.StatusCreated,
-			required: []string{"ds", "ds.interfaces"},
+			required: []string{"ds", "ds.meta_data.instance_data.v1.vendor_data.interfaces"},
 		},
 		{
 			name:     "cloud-init hostname",
@@ -157,17 +151,35 @@ func TestGroupTemplateValidationHTTP(t *testing.T) {
 			name:     "own group metadata",
 			group:    "compute",
 			template: jinja + "color: {{ ds.meta_data.instance_data.v1.vendor_data.groups.compute.color }}\n",
-			metadata: map[string]string{"color": "blue"},
+			metadata: map[string]any{"color": "blue"},
 			status:   http.StatusCreated,
 			required: []string{"ds", "ds.meta_data.instance_data.v1.vendor_data.groups.compute.color"},
 		},
 		{
+			name:     "own nested group metadata",
+			group:    "compute",
+			template: jinja + "partition: {{ ds.meta_data.instance_data.v1.vendor_data.groups.compute.slurm.partition }}\n",
+			metadata: map[string]any{"slurm": map[string]any{"partition": "batch", "enabled": true}},
+			status:   http.StatusCreated,
+			required: []string{"ds", "ds.meta_data.instance_data.v1.vendor_data.groups.compute.slurm.partition"},
+		},
+		{
+			name:     "site-specific labels and annotations",
+			template: jinja + "interface: {{ ds.meta_data.instance_data.v1.vendor_data.instance.labels.ipoib_interface }}\nexport: {{ ds.meta_data.instance_data.v1.vendor_data.instance.annotations.apps_volume }}\n",
+			status:   http.StatusCreated,
+			required: []string{
+				"ds",
+				"ds.meta_data.instance_data.v1.vendor_data.instance.annotations.apps_volume",
+				"ds.meta_data.instance_data.v1.vendor_data.instance.labels.ipoib_interface",
+			},
+		},
+		{
 			name:     "unknown key in own group metadata",
 			group:    "compute",
-			template: jinja + "color: {{ ds.meta_data.instance_data.vendor_data.groups.compute.colour }}\n",
-			metadata: map[string]string{"color": "blue"},
+			template: jinja + "color: {{ ds.meta_data.instance_data.v1.vendor_data.groups.compute.colour }}\n",
+			metadata: map[string]any{"color": "blue"},
 			status:   http.StatusBadRequest,
-			missing:  "ds.meta_data.instance_data.vendor_data.groups.compute.colour",
+			missing:  "ds.meta_data.instance_data.v1.vendor_data.groups.compute.colour",
 		},
 	}
 	for _, tt := range tests {
@@ -186,7 +198,7 @@ func TestGroupTemplateValidationHTTP(t *testing.T) {
 			smd.AddGroupMembership("x1000c0s0b0n0", []string{groupName})
 			router := chi.NewRouter()
 			RegisterGeneratedRoutes(router)
-			RegisterCloudInitRoutes(router, smd, NewStorageAdapter())
+			RegisterCloudInitRoutes(router, smd, NewStorageAdapter(), false)
 			server := httptest.NewServer(router)
 			t.Cleanup(server.Close)
 			peerIP, _, err := net.SplitHostPort(server.Listener.Addr().String())

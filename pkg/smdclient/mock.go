@@ -87,7 +87,7 @@ func (m *MockSMDClient) IDfromIP(ip string) (string, error) {
 	if id, ok := m.ipToID[ip]; ok {
 		return id, nil
 	}
-	return "", fmt.Errorf("no component found for IP %s", ip)
+	return "", fmt.Errorf("%w for IP %s", ErrComponentNotFound, ip)
 }
 
 // IDfromWGIP returns the component ID for a given WireGuard IP address
