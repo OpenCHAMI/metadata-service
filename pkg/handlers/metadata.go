@@ -474,12 +474,17 @@ func NetworkConfigHandler(smd smdclient.SMDClient, store Store) http.HandlerFunc
 	}
 }
 
+// emptyCloudConfig is a cloud-config that sets nothing. The explicit empty
+// mapping matters: a document with only the header parses as null, which
+// cloud-init reports as "empty cloud config" and finishes degraded.
+const emptyCloudConfig = "#cloud-config\n{}\n"
+
 // UserDataHandler returns user-data for the requesting node
 // For OpenCHAMI, this is always blank to preserve user override capability
 func UserDataHandler(w http.ResponseWriter, r *http.Request) { //nolint: revive
 	w.Header().Set("Content-Type", "text/cloud-config")
 	w.WriteHeader(http.StatusOK)
-	if _, err := w.Write([]byte("#cloud-config\n")); err != nil {
+	if _, err := w.Write([]byte(emptyCloudConfig)); err != nil {
 		log.Error().Err(err).Msg("Failed to write response")
 	}
 }
@@ -585,7 +590,7 @@ func GroupUserDataHandler(smd smdclient.SMDClient, store Store) http.HandlerFunc
 			log.Warn().Err(err).Msgf("No data for group %s, returning empty cloud-config", groupName)
 			w.Header().Set("Content-Type", "text/cloud-config")
 			w.WriteHeader(http.StatusOK)
-			w.Write([]byte("#cloud-config\n")) //nolint: errcheck
+			w.Write([]byte(emptyCloudConfig)) //nolint: errcheck
 			return
 		}
 
