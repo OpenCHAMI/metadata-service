@@ -143,3 +143,115 @@ disable_root: false
 		}
 	}
 }
+
+func TestGroupValidateExcludesInterfaces(t *testing.T) {
+	t.Parallel()
+
+	const interfacesPath = "ds.meta_data.instance_data.v1.vendor_data.interfaces"
+	group := &Group{
+		Spec: GroupSpec{
+			Template: `## template: jinja
+#cloud-config
+runcmd:
+{%- for iface in ds.meta_data.instance_data.v1.vendor_data.interfaces %}
+  {%- if "10.22." in iface.ip %}
+  - echo {{ iface.ip }}
+  {%- endif %}
+{%- endfor %}
+custom_var: {{ my_custom_value }}
+`,
+			MetaData: map[string]any{
+				"my_custom_value": "test-value",
+			},
+		},
+	}
+
+	if err := group.Validate(context.Background()); err != nil {
+		t.Fatalf("Validate() returned error for %s: %v", interfacesPath, err)
+	}
+
+	if !group.Status.Valid {
+		t.Fatalf("expected group with %s to be valid, got status: %+v", interfacesPath, group.Status)
+	}
+
+	required := make(map[string]bool, len(group.Status.RequiredVariables))
+	for _, variable := range group.Status.RequiredVariables {
+		required[variable] = true
+	}
+
+	// Loop variable "iface" and its properties should be excluded
+	for _, excluded := range []string{"iface", "iface.ip"} {
+		if required[excluded] {
+			t.Fatalf("expected loop variable %q to be excluded from required variables, got %v", excluded, group.Status.RequiredVariables)
+		}
+	}
+
+	if !required[interfacesPath] {
+		t.Fatalf("expected required variables to contain %q, got %v", interfacesPath, group.Status.RequiredVariables)
+	}
+
+	// Custom variable should still be required
+	if !required["my_custom_value"] {
+		t.Fatalf("expected required variables to contain %q, got %v", "my_custom_value", group.Status.RequiredVariables)
+	}
+}
+
+func TestGroupValidateNestedLoopVariables(t *testing.T) {
+	t.Parallel()
+
+	// Exercise the reported nested-loop pattern on the versioned NoCloud
+	// interface path, using the field names metadata-service sends.
+	const interfacesPath = "ds.meta_data.instance_data.v1.vendor_data.interfaces"
+	group := &Group{
+		Spec: GroupSpec{
+			Template: `## template: jinja
+#cloud-config
+write_files:
+{% for iface in ds.meta_data.instance_data.v1.vendor_data.interfaces %}
+  {% for ip_info in iface.ip_addresses %}
+    {% if "10.22." in ip_info.ip %}
+  - path: /etc/NetworkManager/system-connections/ibp22s0.nmconnection
+    permissions: '0600'
+    content: |
+      [connection]
+      id=ibp22s0
+      type=infiniband
+      interface-name=ibp22s0
+
+      [infiniband]
+      transport-mode=datagram
+
+      [ipv4]
+      method=manual
+      addresses={{ ip_info.ip }}/16
+    {% endif %}
+  {% endfor %}
+{% endfor %}
+`,
+		},
+	}
+
+	if err := group.Validate(context.Background()); err != nil {
+		t.Fatalf("Validate() should succeed for nested loop template, got error: %v", err)
+	}
+
+	if !group.Status.Valid {
+		t.Fatalf("expected valid group status, got: %+v", group.Status)
+	}
+
+	// Verify no loop variables or their properties are in required list
+	required := make(map[string]bool, len(group.Status.RequiredVariables))
+	for _, variable := range group.Status.RequiredVariables {
+		required[variable] = true
+	}
+
+	for _, excluded := range []string{"iface", "ip_info", "iface.ip_addresses", "ip_info.ip"} {
+		if required[excluded] {
+			t.Fatalf("expected loop variable %q to be excluded from required variables, got %v", excluded, group.Status.RequiredVariables)
+		}
+	}
+
+	if !required[interfacesPath] {
+		t.Fatalf("expected required variables to contain %q, got %v", interfacesPath, group.Status.RequiredVariables)
+	}
+}

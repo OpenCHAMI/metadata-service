@@ -56,7 +56,7 @@ Current behavior
 - Prefers HMN data when choosing the boot IP and MAC for a component with multiple interfaces
 - Includes every group membership in `instance_data.v1.vendor_data.groups`, even if a group has no template
 
-Example response
+Example response showing the versioned vendor data
 
 ```yaml
 instance-id: x1000c0s0b0n0
@@ -191,68 +191,82 @@ Returns the rendered template for a group the node belongs to.
 
 Current behavior
 - Rejects requests for groups the node is not a member of
-- Renders the stored plain-text template with merged runtime metadata
+- Serves the stored template for cloud-init to render on the node
 - Uses the same identity resolution path as `/meta-data`
 
 ## Template Variables
 
-Group templates access runtime data through the `ds` (datasource) namespace, following cloud-init conventions. All template variables are prefixed with `ds.` to access the datasource context.
+Cloud-init supplies standardized instance data under `v1` and exposes the
+NoCloud metadata document under `ds.meta_data`.
 
 ### Available Template Variables
 
-Templates use Pongo2 (Jinja2-compatible) syntax. All variables are accessed via the `ds` prefix:
+Start the file with `## template: jinja` so cloud-init renders it. Use the
+`ds` prefix to access NoCloud datasource fields.
 
 **Identity & Networking:**
-- `{{ ds.hostname }}` - Generated hostname (e.g., `tc1000`)
-- `{{ ds.local_hostname }}` - Local hostname alias
-- `{{ ds.instance_id }}` - Component XName (e.g., `x1000c0s0b0n0`)
-- `{{ ds.nid }}` - Numeric node ID (e.g., `1000`)
-- `{{ ds.role }}` - Node role from SMD (e.g., `compute`)
-- `{{ ds.mac }}` - Primary MAC address
-- `{{ ds.ip }}` - Primary IP address
-- `{{ ds.interfaces }}` - List of network interfaces with MAC/IP/network. An
-  interface that SMD knows only from its EthernetInterfaces, with no Redfish NIC
-  data, has no `enabled` or `redfishid`
+- `{{ v1.local_hostname }}` - Node hostname
+- `{{ v1.instance_id }}` - Instance ID
+- `{{ v1.platform }}` and `{{ v1.machine }}` - Datasource platform and node architecture
+- `{{ ds.meta_data.instance_data.v1.vendor_data.nid }}` - Numeric node ID
+- `{{ ds.meta_data.instance_data.v1.vendor_data.role }}` - Node role from SMD
+- `{{ ds.meta_data.instance_data.v1.vendor_data.mac }}` - Primary MAC address
+- `{{ ds.meta_data.instance_data.v1.local_ipv4 }}` - Primary IPv4 address
+- `{{ ds.meta_data.instance_data.v1.vendor_data.interfaces }}` - List of network interfaces with MAC/IP/network. An interface known to SMD without Redfish
+  data may omit `enabled` and `redfishid`.
 
 **Cluster Configuration:**
-- `{{ ds.cluster_name }}` - Full cluster name (e.g., `production`)
-- `{{ ds.base_url }}` - Cloud-init server URL
-- `{{ ds.cloud_provider }}` - Provider name (typically `OpenCHAMI`)
-- `{{ ds.region }}` - Cluster region
-- `{{ ds.availability_zone }}` - Availability zone
+- `{{ ds.meta_data.instance_data.v1.vendor_data.cluster_name }}` - Cluster name
+- `{{ ds.meta_data.instance_data.v1.vendor_data.cloud_init_base_url }}` - Cloud-init server URL
+- `{{ ds.meta_data.instance_data.v1.cloud_provider }}` - Provider name
+- `{{ ds.meta_data.instance_data.v1.region }}` - Cluster region
+- `{{ ds.meta_data.instance_data.v1.availability_zone }}` - Availability zone
 
 **SSH Keys:**
-Arrays require a for loop in templates:
-```yaml
+```jinja
+## template: jinja
+#cloud-config
 users:
   - name: root
-    ssh_authorized_keys:{% for key in ds.meta_data.instance_data.v1.public_keys %}
-      - {{ key }}{% endfor %}
+    ssh_authorized_keys: {{ ds.meta_data.instance_data.v1.public_keys | default([]) | tojson }}
 ```
 
 **Instance Metadata (Labels & Annotations):**
-- `{{ ds.vendor_data.instance.labels }}` - Map of instance labels
-- `{{ ds.vendor_data.instance.annotations }}` - Map of instance annotations
+- `{{ ds.meta_data.instance_data.v1.vendor_data.instance.labels }}` - Map of instance labels
+- `{{ ds.meta_data.instance_data.v1.vendor_data.instance.annotations }}` - Map of instance annotations
 
 Example access:
-```yaml
+```jinja
+## template: jinja
+#cloud-config
 write_files:
   - path: /etc/node-labels
     content: |
-      APP={{ ds.vendor_data.instance.labels.app }}
-      ENV={{ ds.vendor_data.instance.labels.env }}
+      APP={{ ds.meta_data.instance_data.v1.vendor_data.instance.labels.app }}
+      ENV={{ ds.meta_data.instance_data.v1.vendor_data.instance.labels.env }}
 ```
 
 **Full Metadata Access:**
 - `{{ ds.meta_data }}` - Complete metadata document as nested YAML
-- `{{ ds.vendor_data }}` - Vendor-specific data including group metadata and instance labels/annotations
+- `{{ ds.meta_data.instance_data.v1.vendor_data }}` - Vendor-specific data including group metadata
 
 **Custom Variables:**
-Access custom keys from `Group.Spec.MetaData` directly by name:
+Find custom keys from `Group.spec.metaData` under
+`ds.meta_data.instance_data.v1.vendor_data.groups`. Use brackets for group names
+or keys containing punctuation.
 ```yaml
-# If Group.Spec.MetaData = {"scheduler": "slurm"}
-scheduler: {{ scheduler }}
+## template: jinja
+#cloud-config
+write_files:
+  - path: /etc/node-scheduler
+    content: "{{ ds.meta_data.instance_data.v1.vendor_data.groups.compute.scheduler }}"
 ```
+
+This example uses a group named `compute` with `spec.metaData.scheduler` set.
+Upload validation checks simple paths against example metadata and the submitted
+group's data. Cloud-init supplies top-level `v1` fields and the node's labels
+and annotations at render time. Use `cloud-init query` on a booted node to
+inspect the actual context.
 
 Values can be nested. They reach the node unchanged in `/meta-data`, under
 `instance_data.v1.vendor_data.groups.<group>`:
@@ -264,9 +278,10 @@ partition: {{ ds.meta_data.instance_data.v1.vendor_data.groups['compute'].slurm.
 ### Example Template
 
 ```yaml
+## template: jinja
 #cloud-config
-hostname: {{ ds.hostname }}
-fqdn: {{ ds.hostname }}.{{ ds.cluster_name }}.local
+hostname: {{ v1.local_hostname }}
+fqdn: {{ v1.local_hostname }}.{{ ds.meta_data.instance_data.v1.vendor_data.cluster_name }}.local
 
 users:
   - name: root
@@ -276,12 +291,12 @@ users:
 write_files:
   - path: /etc/node-info
     content: |
-      NODE_ID={{ ds.instance_id }}
-      NODE_NID={{ ds.nid }}
-      NODE_ROLE={{ ds.role }}
-      CLUSTER={{ ds.cluster_name }}
-      PRIMARY_IP={{ ds.ip }}
-      PRIMARY_MAC={{ ds.mac }}
+      NODE_ID={{ v1.instance_id }}
+      NODE_NID={{ ds.meta_data.instance_data.v1.vendor_data.nid }}
+      NODE_ROLE={{ ds.meta_data.instance_data.v1.vendor_data.role }}
+      CLUSTER={{ ds.meta_data.instance_data.v1.vendor_data.cluster_name }}
+      PRIMARY_IP={{ ds.meta_data.instance_data.v1.local_ipv4 }}
+      PRIMARY_MAC={{ ds.meta_data.instance_data.v1.vendor_data.mac }}
 ```
 
 ### Example Response

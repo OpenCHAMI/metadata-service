@@ -90,6 +90,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Accept cloud-init templates that use loop locals, inline `set` assignments,
+  `with` bindings, macro parameters, top-level `v1` fields, or dotted paths
+  to the submitted group's nested metadata.
+  ([#86](https://github.com/OpenCHAMI/metadata-service/issues/86),
+  [#109](https://github.com/OpenCHAMI/metadata-service/issues/109))
 - Fixed the WireGuard address allocator handing out only the 256 addresses
   of the server's last octet in a wider pool, then looping forever while
   holding its lock, which hung every later `/wg-init`. It now walks the whole

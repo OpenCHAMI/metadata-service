@@ -8,7 +8,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
-	"regexp"
 	"strings"
 	"time"
 
@@ -102,41 +101,23 @@ func hasTemplateVariableData(metadata map[string]interface{}, variable string) b
 	return true
 }
 
-// extractTemplateVariables finds {{var}} references.
-func extractTemplateVariables(tmpl string) []string {
-	re := regexp.MustCompile(`{{\s*([a-zA-Z0-9_\.]+)\s*}}`)
-	matches := re.FindAllStringSubmatch(tmpl, -1)
-	vars := make(map[string]struct{})
-	for _, m := range matches {
-		if len(m) > 1 {
-			vars[m[1]] = struct{}{}
-			if dot := regexp.MustCompile(`^([a-zA-Z0-9_]+)\.`); dot.MatchString(m[1]) {
-				root := dot.FindStringSubmatch(m[1])[1]
-				vars[root] = struct{}{}
-			}
-		}
-	}
-	loopRe := regexp.MustCompile(`{%\s*for\s+[a-zA-Z0-9_]+\s+in\s+([a-zA-Z0-9_\.]+)\s*%}`)
-	loopMatches := loopRe.FindAllStringSubmatch(tmpl, -1)
-	for _, m := range loopMatches {
-		if len(m) > 1 {
-			vars[m[1]] = struct{}{}
-			if dot := regexp.MustCompile(`^([a-zA-Z0-9_]+)\.`); dot.MatchString(m[1]) {
-				root := dot.FindStringSubmatch(m[1])[1]
-				vars[root] = struct{}{}
-			}
-		}
-	}
-	out := make([]string, 0, len(vars))
-	for v := range vars {
-		out = append(out, v)
-	}
-	return out
-}
-
 // sampleMetadata returns example metadata for validation.
 // Returns a cloud-init datasource-compliant structure wrapped in 'ds' key.
-func sampleMetadata() map[string]any {
+func sampleMetadata(groupName string, spec GroupSpec) map[string]any {
+	groups := map[string]any{
+		"rack1": map[string]any{
+			"description":      "Rack 1",
+			"syslog_forwarder": "syslog.rack1.local",
+		},
+	}
+	if groupName != "" {
+		group := map[string]any{"description": spec.Description}
+		for key, value := range spec.MetaData {
+			group[key] = value
+		}
+		groups[groupName] = group
+	}
+
 	vendordata := map[string]any{
 		"version":             "1.0",
 		"cloud_init_base_url": "http://cloud-init.local",
@@ -144,12 +125,7 @@ func sampleMetadata() map[string]any {
 		"nid":                 int64(1000),
 		"role":                "compute",
 		"mac":                 "00:11:22:33:44:55",
-		"groups": map[string]any{
-			"rack1": map[string]any{
-				"description":      "Rack 1",
-				"syslog_forwarder": "syslog.rack1.local",
-			},
-		},
+		"groups":              groups,
 		"instance": map[string]any{
 			"labels": map[string]string{
 				"app": "my-application",
@@ -228,6 +204,19 @@ func sampleMetadata() map[string]any {
 	}
 }
 
+// isNodeTemplateVariable permits fields known only on the rendering node.
+func isNodeTemplateVariable(path string) bool {
+	if path == "v1" || strings.HasPrefix(path, "v1.") {
+		return true
+	}
+	rest, ok := strings.CutPrefix(path, "ds.meta_data.instance_data.v1.vendor_data.instance.")
+	if !ok {
+		return false
+	}
+	field, key, _ := strings.Cut(rest, ".")
+	return (field == "labels" || field == "annotations") && key != "" && !strings.Contains(key, ".")
+}
+
 // Validate implements custom validation logic for Group.
 func (r *Group) Validate(ctx context.Context) error { //nolint: revive
 	if r.Spec.Template == "" {
@@ -239,10 +228,10 @@ func (r *Group) Validate(ctx context.Context) error { //nolint: revive
 
 	vars := extractTemplateVariables(r.Spec.Template)
 	r.Status.RequiredVariables = vars
-	merged := MergeMetadata(sampleMetadata(), r.Spec.MetaData)
+	merged := MergeMetadata(sampleMetadata(r.Metadata.Name, r.Spec), r.Spec.MetaData)
 	missing := []string{}
 	for _, v := range vars {
-		if !hasTemplateVariableData(merged, v) {
+		if !isNodeTemplateVariable(v) && !hasTemplateVariableData(merged, v) {
 			missing = append(missing, v)
 		}
 	}
