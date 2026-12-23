@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -1421,6 +1422,55 @@ network:
 	// Verify output matches the original template, un-rendered
 	if template != store.groupData["network-config"].Spec.Template {
 		t.Errorf("Expected same template, got other template:\n%s", template)
+	}
+}
+
+// TestMetaDataHandler_InterfacesFromBothSources checks that /meta-data lists
+// the interfaces SMD knows from Redfish, from EthernetInterfaces, or from both.
+func TestMetaDataHandler_InterfacesFromBothSources(t *testing.T) {
+	const node = "x1000c0s0b0n0"
+	nic := smdclient.EthernetNIC{RedfishID: "1", Description: "Redfish NIC", MACAddress: "B4:2E:99:BE:1A:6D", InterfaceEnabled: true}
+	sameMAC := smdclient.EthernetInterface{MACAddress: "b4:2e:99:be:1a:6d", IPAddresses: []smdclient.IPMapping{{IPAddress: "10.252.0.26", Network: "HMN"}}}
+	smdOnly := smdclient.EthernetInterface{Description: "SMD only", MACAddress: "b4:2e:99:be:1a:6e", IPAddresses: []smdclient.IPMapping{{IPAddress: "10.100.0.26", Network: "HSN"}}}
+
+	redfishAndIP := map[string]any{"name": "eth0", "mac": nic.MACAddress, "description": "Redfish NIC", "enabled": true, "redfishid": "1", "ip": "10.252.0.26", "network": "HMN"}
+	redfishOnly := map[string]any{"name": "eth0", "mac": nic.MACAddress, "description": "Redfish NIC", "enabled": true, "redfishid": "1"}
+	smdOnlyAs := func(name string) map[string]any {
+		return map[string]any{"name": name, "mac": smdOnly.MACAddress, "description": "SMD only", "ip": "10.100.0.26", "network": "HSN"}
+	}
+
+	for _, tt := range []struct {
+		name   string
+		nics   []smdclient.EthernetNIC
+		ifaces []smdclient.EthernetInterface
+		want   []map[string]any
+	}{
+		{"neither", nil, nil, nil},
+		{"EthernetInterfaces only", nil, []smdclient.EthernetInterface{smdOnly}, []map[string]any{smdOnlyAs("eth0")}},
+		{"Redfish only", []smdclient.EthernetNIC{nic}, nil, []map[string]any{redfishOnly}},
+		{"both, joined by MAC", []smdclient.EthernetNIC{nic}, []smdclient.EthernetInterface{smdOnly, sameMAC}, []map[string]any{redfishAndIP, smdOnlyAs("eth1")}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			smd := smdclient.NewMockSMDClient()
+			smd.AddComponent(&smdclient.Component{ID: node, NID: 1000, Role: "compute", IP: "10.252.0.26"})
+			smd.AddEthernetNICInfo(node, tt.nics)
+			smd.AddEthernetInterfaces(node, tt.ifaces)
+
+			req := httptest.NewRequest("GET", "/meta-data", nil)
+			req.RemoteAddr = "10.252.0.26:12345"
+			w := httptest.NewRecorder()
+			handlers.MetaDataHandler(smd, &mockStore{clusterDefaults: &handlers.ClusterDefaults{}})(w, req)
+			if w.Code != http.StatusOK {
+				t.Fatalf("Expected status 200, got %d", w.Code)
+			}
+			var metadata handlers.MetaData
+			if err := yaml.Unmarshal(w.Body.Bytes(), &metadata); err != nil {
+				t.Fatalf("Failed to parse response: %v", err)
+			}
+			if got := metadata.InstanceData.V1.VendorData.Interfaces; !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("interfaces:\n got %v\nwant %v", got, tt.want)
+			}
+		})
 	}
 }
 

@@ -266,9 +266,7 @@ func generateMetaData(smd smdclient.SMDClient, component *smdclient.Component, g
 	// Add network interface information from SMD
 	nics, _ := smd.EthernetNICInfo(component.ID)
 	ifaces, _ := smd.EthernetInterfaces(component.ID)
-	if len(nics) > 0 && len(ifaces) > 0 {
-		instanceData.V1.VendorData.Interfaces = buildInterfacesArray(nics, ifaces)
-	}
+	instanceData.V1.VendorData.Interfaces = buildAllInterfacesArray(nics, ifaces)
 
 	metadata.InstanceData = instanceData
 	return metadata
@@ -358,7 +356,7 @@ func buildInterfacesArray(nics []smdclient.EthernetNIC, ifaces []smdclient.Ether
 	// Create a map of MAC -> interface for quick lookup
 	ifaceMap := make(map[string]*smdclient.EthernetInterface)
 	for i := range ifaces {
-		ifaceMap[ifaces[i].MACAddress] = &ifaces[i]
+		ifaceMap[macKey(ifaces[i].MACAddress)] = &ifaces[i]
 	}
 
 	var result []map[string]any
@@ -372,28 +370,65 @@ func buildInterfacesArray(nics []smdclient.EthernetNIC, ifaces []smdclient.Ether
 		}
 
 		// Look up IP and network information from EthernetInterface
-		if iface, ok := ifaceMap[nic.MACAddress]; ok {
-			if len(iface.IPAddresses) > 0 {
-				ifaceData["ip"] = iface.IPAddresses[0].IPAddress
-				ifaceData["network"] = iface.IPAddresses[0].Network
-				// Include all IP addresses if multiple are assigned
-				if len(iface.IPAddresses) > 1 {
-					var ipAddrs []map[string]string
-					for _, ipMap := range iface.IPAddresses {
-						ipAddrs = append(ipAddrs, map[string]string{
-							"ip":      ipMap.IPAddress,
-							"network": ipMap.Network,
-						})
-					}
-					ifaceData["ip_addresses"] = ipAddrs
-				}
-			}
+		if iface, ok := ifaceMap[macKey(nic.MACAddress)]; ok {
+			addAddresses(ifaceData, iface)
 		}
 
 		result = append(result, ifaceData)
 	}
 
 	return result
+}
+
+// buildAllInterfacesArray is buildInterfacesArray plus the interfaces that SMD
+// knows only from an EthernetInterface record. Those follow the Redfish NICs,
+// so the names of the NICs don't change, and have no Redfish fields.
+func buildAllInterfacesArray(nics []smdclient.EthernetNIC, ifaces []smdclient.EthernetInterface) []map[string]any {
+	result := buildInterfacesArray(nics, ifaces)
+	seen := make(map[string]bool, len(nics)+len(ifaces))
+	for _, nic := range nics {
+		seen[macKey(nic.MACAddress)] = true
+	}
+	for i := range ifaces {
+		key := macKey(ifaces[i].MACAddress)
+		if key == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		ifaceData := map[string]any{
+			"name":        fmt.Sprintf("eth%d", len(result)),
+			"mac":         ifaces[i].MACAddress,
+			"description": ifaces[i].Description,
+		}
+		addAddresses(ifaceData, &ifaces[i])
+		result = append(result, ifaceData)
+	}
+	return result
+}
+
+// macKey returns mac in a form that compares equal however it was written.
+func macKey(mac string) string {
+	return strings.ToLower(strings.NewReplacer(":", "", "-", "").Replace(mac))
+}
+
+// addAddresses adds the IP and network information of iface to ifaceData.
+func addAddresses(ifaceData map[string]any, iface *smdclient.EthernetInterface) {
+	if len(iface.IPAddresses) == 0 {
+		return
+	}
+	ifaceData["ip"] = iface.IPAddresses[0].IPAddress
+	ifaceData["network"] = iface.IPAddresses[0].Network
+	// Include all IP addresses if multiple are assigned
+	if len(iface.IPAddresses) > 1 {
+		var ipAddrs []map[string]string
+		for _, ipMap := range iface.IPAddresses {
+			ipAddrs = append(ipAddrs, map[string]string{
+				"ip":      ipMap.IPAddress,
+				"network": ipMap.Network,
+			})
+		}
+		ifaceData["ip_addresses"] = ipAddrs
+	}
 }
 
 // NetworkConfigHandler returns network configuration for the requesting node

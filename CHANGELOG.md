@@ -121,6 +121,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `package main` without a `main` function
 - `cmd/server/main.go` no longer carries a "Code generated ... DO NOT EDIT"
   header, so linters check it
+- `/meta-data` left out interfaces that are in SMD's EthernetInterfaces but have
+  no matching Redfish NIC data. `/network-config` still lists only Redfish NICs
+  ([#110](https://github.com/OpenCHAMI/metadata-service/issues/110))
 - `Dockerfile.standalone` defaulted to a Go toolchain older than `go.mod`
   requires
 - `/wg-init` created a second peer, with a second VPN IP, for a public key
