@@ -201,7 +201,7 @@ Both services produce identical nocloud-net datasource responses:
 
 **`/meta-data`**: Returns YAML with `instance-id`, `local-hostname`, `hostname`, `cluster-name`, and nested `instance_data.v1` structure including `vendor_data` with groups metadata.
 
-**`/user-data`**: Returns `#cloud-config\n` (intentional no-op for user overrides).
+**`/user-data`**: Returns `#cloud-config\n{}\n` (intentional no-op for user overrides).
 
 **`/vendor-data`**: Returns `#include` format list of group YAML URLs.
 

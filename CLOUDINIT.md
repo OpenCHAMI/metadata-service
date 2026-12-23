@@ -119,6 +119,7 @@ Returns a fixed empty cloud-config:
 
 ```yaml
 #cloud-config
+{}
 ```
 
 This endpoint is intentionally a no-op so user overrides can still be layered by the client.

@@ -495,9 +495,44 @@ func TestUserDataHandler(t *testing.T) {
 		t.Fatalf("Failed to read response body: %v", err)
 	}
 
-	expected := "#cloud-config\n"
+	expected := "#cloud-config\n{}\n"
 	if string(body) != expected {
 		t.Errorf("Expected body '%s', got '%s'", expected, string(body))
+	}
+}
+
+// TestGroupUserDataHandler_NoGroupData checks that a member of a group with no
+// stored data gets a config that parses as an empty mapping. A null document
+// makes cloud-init finish degraded.
+func TestGroupUserDataHandler_NoGroupData(t *testing.T) {
+	smd := smdclient.NewMockSMDClient()
+	smd.AddComponent(&smdclient.Component{
+		ID:   "x1000c0s0b0n0",
+		NID:  1000,
+		Role: "compute",
+		IP:   "10.0.0.100",
+	})
+	smd.AddGroupMembership("x1000c0s0b0n0", []string{"compute"})
+
+	r := chi.NewRouter()
+	r.Get(handlers.GroupUserDataRoute, handlers.GroupUserDataHandler(smd, &mockStore{}))
+	req := httptest.NewRequest("GET", "/compute.yaml", nil)
+	req.RemoteAddr = "10.0.0.100:12345"
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("Expected status 200, got %d", w.Code)
+	}
+	if !strings.HasPrefix(w.Body.String(), "#cloud-config\n") {
+		t.Errorf("Expected a #cloud-config header, got %q", w.Body.String())
+	}
+	var config map[string]any
+	if err := yaml.Unmarshal(w.Body.Bytes(), &config); err != nil {
+		t.Fatalf("Failed to parse response: %v", err)
+	}
+	if config == nil || len(config) != 0 {
+		t.Errorf("Expected an empty mapping, got %#v from %q", config, w.Body.String())
 	}
 }
 
