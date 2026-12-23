@@ -210,7 +210,9 @@ Templates use Pongo2 (Jinja2-compatible) syntax. All variables are accessed via 
 - `{{ ds.role }}` - Node role from SMD (e.g., `compute`)
 - `{{ ds.mac }}` - Primary MAC address
 - `{{ ds.ip }}` - Primary IP address
-- `{{ ds.interfaces }}` - List of network interfaces with MAC/IP/network
+- `{{ ds.interfaces }}` - List of network interfaces with MAC/IP/network. An
+  interface that SMD knows only from its EthernetInterfaces, with no Redfish NIC
+  data, has no `enabled` or `redfishid`
 
 **Cluster Configuration:**
 - `{{ ds.cluster_name }}` - Full cluster name (e.g., `production`)
