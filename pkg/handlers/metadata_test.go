@@ -1503,6 +1503,13 @@ func TestNetworkConfigHandler(t *testing.T) {
 			PermanentMACAddress: "b4:2e:99:be:1a:6e",
 			InterfaceEnabled:    true,
 		},
+		{
+			RedfishID:           "2",
+			Description:         "IB Network",
+			MACAddress:          "20:00:10:86:FE:80:00:00:00:00:00:00:a0:88:b4:2e:99:be:1a:6e",
+			PermanentMACAddress: "20:00:10:86:FE:80:00:00:00:00:00:00:a0:88:b4:2e:99:be:1a:6e",
+			InterfaceEnabled:    true,
+		},
 	})
 
 	// Add EthernetInterfaces (IP/Network mappings)
@@ -1523,6 +1530,16 @@ func TestNetworkConfigHandler(t *testing.T) {
 			MACAddress:  "b4:2e:99:be:1a:6e",
 			IPAddresses: []smdclient.IPMapping{
 				{IPAddress: "10.100.0.26", Network: "HSN"},
+			},
+			ComponentID: "x1000c0s0b0n0",
+			Type:        "Node",
+		},
+		{
+			ID:          "20001086FE80000000000000a088b42e99be1a6e",
+			Description: "IB Network",
+			MACAddress:  "20:00:10:86:FE:80:00:00:00:00:00:00:a0:88:b4:2e:99:be:1a:6e",
+			IPAddresses: []smdclient.IPMapping{
+				{IPAddress: "10.10.0.26", Network: "IB"},
 			},
 			ComponentID: "x1000c0s0b0n0",
 			Type:        "Node",
@@ -1596,6 +1613,9 @@ func TestNetworkConfigHandler(t *testing.T) {
 	if !strings.Contains(rendered, "eth1") {
 		t.Error("Expected eth1 in network-config")
 	}
+	if !strings.Contains(rendered, "eth2") {
+		t.Error("Expected eth2 in network-config")
+	}
 
 	// Verify MAC addresses
 	if !strings.Contains(rendered, "b4:2e:99:be:1a:6d") {
@@ -1604,6 +1624,9 @@ func TestNetworkConfigHandler(t *testing.T) {
 	if !strings.Contains(rendered, "b4:2e:99:be:1a:6e") {
 		t.Error("Expected second MAC address in network-config")
 	}
+	if !strings.Contains(rendered, "20:00:10:86:FE:80:00:00:00:00:00:00:a0:88:b4:2e:99:be:1a:6e") {
+		t.Error("Expected third MAC address in network-config")
+	}
 
 	// Verify IP addresses
 	if !strings.Contains(rendered, "10.252.0.26") {
@@ -1611,6 +1634,17 @@ func TestNetworkConfigHandler(t *testing.T) {
 	}
 	if !strings.Contains(rendered, "10.100.0.26") {
 		t.Error("Expected second IP address in network-config")
+	}
+	if !strings.Contains(rendered, "10.10.0.26") {
+		t.Error("Expected third IP address in network-config")
+	}
+
+	// Verify IB set "infiniband" type
+	if !strings.Contains(rendered, "physical") {
+		t.Error("Expected physical interface in network-config")
+	}
+	if !strings.Contains(rendered, "infiniband") {
+		t.Error("Expected infiniband interface in network-config")
 	}
 
 	// Verify subnet format
