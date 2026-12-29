@@ -31,6 +31,7 @@ type GroupSpec struct { //nolint: revive
 	// MetaData values can be strings, numbers, booleans, lists or nested maps.
 	MetaData  map[string]any `json:"metaData,omitempty" yaml:"metaData,omitempty"`
 	OSVersion string         `json:"osVersion,omitempty" yaml:"osVersion,omitempty"`
+	Order     int            `json:"order,omitempty" yaml:"order,omitempty"`
 }
 
 // GroupStatus defines the observed state of Group.

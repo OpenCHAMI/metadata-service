@@ -132,6 +132,10 @@ Current behavior
 - Uses `ClusterDefaults.spec.base_url` to build include URLs. A node's
   `InstanceInfo.spec.cloud_init_base_url` takes precedence when set.
 - Includes only groups with non-empty templates
+- **Sorts groups by `spec.order`** before building the include list. Groups
+  with lower `order` values appear first. When multiple groups share the same
+  `order` value (or when `order` is not set, defaulting to 0), they maintain
+  the order from the node's group membership slice from SMD.
 - Returns HTTP 500 if a template needs an include URL and the selected base URL
   is missing or is invalid as an absolute HTTP or HTTPS URL. Nodes with no
   templates receive an empty `#include` list even without a base URL.

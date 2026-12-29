@@ -5,6 +5,7 @@
 package handlers
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"math"
@@ -583,27 +584,48 @@ func VendorDataHandler(smd smdclient.SMDClient, store Store) http.HandlerFunc {
 			baseURL = instanceInfo.CloudInitBaseURL
 		}
 
-		// Build include list, filtering out groups with no content (issue #100 fix)
-		payload := "#include\n"
-		var includeBase *url.URL
+		// Get groups with a template
+		var groupDatas []cloudinitv1.Group
 		for _, groupName := range groups {
-			// Skip groups with no content to avoid empty cloud-config MIME parts
 			groupData, err := store.GetGroupData(groupName)
+			// Skip groups with no content to avoid empty cloud-config MIME parts
 			if err != nil || groupData == nil || groupData.Spec.Template == "" {
 				log.Debug().Msgf("Skipping empty group %s from vendor-data include list", groupName)
 				continue
 			}
+			// Add SMD group name to metadata name for future use in sorting
+			// and the loop to ensure name still present when metadata.name not set
+			group := *groupData
+			if group.GetName() == "" {
+				group.Metadata.Name = groupName
+			}
+			groupDatas = append(groupDatas, group)
+		}
+		// Sort groups by their Order to ensure group with Order=0 comes before
+		// group with Order=10
+		slices.SortFunc(groupDatas, func(a, b cloudinitv1.Group) int {
+			return cmp.Or(
+				cmp.Compare(a.Spec.Order, b.Spec.Order),
+				// Fallback to sort by the order of SMD groups to keep previous behavior
+				cmp.Compare(slices.Index(groups, a.GetName()), slices.Index(groups, b.GetName())),
+			)
+		})
+
+		// Build include list, filtering out groups with no content (issue #100 fix)
+		payload := "#include\n"
+		var includeBase *url.URL
+		for _, group := range groupDatas {
 			if includeBase == nil {
 				includeBase, err = url.Parse(baseURL)
 				if err != nil || includeBase.Hostname() == "" ||
 					(includeBase.Scheme != "http" && includeBase.Scheme != "https") {
 					const message = "vendor-data requires an absolute HTTP(S) base URL"
-					log.Error().Str("component", id).Str("group", groupName).Msg(message)
+					log.Error().Str("component", id).Str("group", group.GetName()).Msg(message)
 					http.Error(w, message, http.StatusInternalServerError)
 					return
 				}
 			}
-			payload += includeBase.JoinPath(url.PathEscape(groupName)+".yaml").String() + "\n"
+			payload += includeBase.JoinPath(url.PathEscape(group.GetName())+".yaml").String() + "\n"
 		}
 
 		w.Header().Set("Content-Type", "text/plain")

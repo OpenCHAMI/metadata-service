@@ -1474,6 +1474,280 @@ func TestMetaDataHandler_InterfacesFromBothSources(t *testing.T) {
 	}
 }
 
+// TestVendorDataHandler_GroupSorting verifies that groups are sorted by their Order field
+// in the vendor-data include list
+func TestVendorDataHandler_GroupSorting(t *testing.T) {
+	// Setup mock SMD client
+	smd := smdclient.NewMockSMDClient()
+	smd.AddComponent(&smdclient.Component{
+		ID:   "x1000c0s0b0n0",
+		NID:  1000,
+		Role: "compute",
+		IP:   "10.0.0.100",
+	})
+
+	// Setup mock store with groups in random order
+	store := &mockStore{
+		clusterDefaults: &handlers.ClusterDefaults{
+			BaseURL: "http://test.local",
+		},
+		instanceInfo: map[string]*handlers.InstanceInfo{},
+		groupData: map[string]*group.Group{
+			"network": {
+				Metadata: fabrica.Metadata{
+					Name: "network",
+				},
+				Spec: group.GroupSpec{
+					Template: "#cloud-config\nnetwork: {}\n",
+					Order:    10,
+				},
+			},
+			"base": {
+				Metadata: fabrica.Metadata{
+					Name: "base",
+				},
+				Spec: group.GroupSpec{
+					Template: "#cloud-config\npackages: []\n",
+					Order:    0,
+				},
+			},
+			"applications": {
+				Metadata: fabrica.Metadata{
+					Name: "applications",
+				},
+				Spec: group.GroupSpec{
+					Template: "#cloud-config\nruncmd: []\n",
+					Order:    100,
+				},
+			},
+			"monitoring": {
+				Metadata: fabrica.Metadata{
+					Name: "monitoring",
+				},
+				Spec: group.GroupSpec{
+					Template: "#cloud-config\napt_packages: []\n",
+					Order:    50,
+				},
+			},
+		},
+	}
+
+	// Add node to groups in random order
+	smd.AddGroupMembership("x1000c0s0b0n0", []string{"applications", "base", "monitoring", "network"})
+
+	handler := handlers.VendorDataHandler(smd, store)
+	req := httptest.NewRequest("GET", "/vendor-data", nil)
+	req.RemoteAddr = "10.0.0.100:12345"
+	w := httptest.NewRecorder()
+
+	handler(w, req)
+
+	resp := w.Result()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("Expected status 200, got %d", resp.StatusCode)
+	}
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("Failed to read response body: %v", err)
+	}
+
+	response := string(body)
+	lines := strings.Split(response, "\n")
+
+	// Verify #include header
+	if lines[0] != "#include" {
+		t.Errorf("Expected first line '#include', got '%s'", lines[0])
+	}
+
+	// Verify groups are in sorted order by Order field
+	// Expected order: base (0), network (10), monitoring (50), applications (100)
+	expectedOrder := []string{
+		"http://test.local/base.yaml",
+		"http://test.local/network.yaml",
+		"http://test.local/monitoring.yaml",
+		"http://test.local/applications.yaml",
+	}
+
+	for i, expected := range expectedOrder {
+		if i+1 >= len(lines) {
+			t.Fatalf("Expected at least %d lines, got %d", len(expectedOrder)+1, len(lines))
+		}
+		if lines[i+1] != expected {
+			t.Errorf("Line %d: expected '%s', got '%s'", i+1, expected, lines[i+1])
+		}
+	}
+}
+
+// TestVendorDataHandler_GroupSorting_MixedEmpty verifies sorting works correctly
+// when some groups have empty templates and should be filtered out
+func TestVendorDataHandler_GroupSorting_MixedEmpty(t *testing.T) {
+	smd := smdclient.NewMockSMDClient()
+	smd.AddComponent(&smdclient.Component{
+		ID:   "x1000c0s0b0n0",
+		NID:  1000,
+		Role: "compute",
+		IP:   "10.0.0.100",
+	})
+
+	store := &mockStore{
+		clusterDefaults: &handlers.ClusterDefaults{
+			BaseURL: "http://test.local",
+		},
+		instanceInfo: map[string]*handlers.InstanceInfo{},
+		groupData: map[string]*group.Group{
+			"z-last": {
+				Metadata: fabrica.Metadata{
+					Name: "z-last",
+				},
+				Spec: group.GroupSpec{
+					Template: "#cloud-config\nz: last\n",
+					Order:    100,
+				},
+			},
+			"empty-middle": {
+				Metadata: fabrica.Metadata{
+					Name: "empty-middle",
+				},
+				Spec: group.GroupSpec{
+					Template: "", // Empty - should be filtered
+					Order:    50,
+				},
+			},
+			"a-first": {
+				Metadata: fabrica.Metadata{
+					Name: "a-first",
+				},
+				Spec: group.GroupSpec{
+					Template: "#cloud-config\na: first\n",
+					Order:    0,
+				},
+			},
+			"m-middle": {
+				Metadata: fabrica.Metadata{
+					Name: "m-middle",
+				},
+				Spec: group.GroupSpec{
+					Template: "#cloud-config\nm: middle\n",
+					Order:    25,
+				},
+			},
+		},
+	}
+
+	smd.AddGroupMembership("x1000c0s0b0n0", []string{"z-last", "empty-middle", "a-first", "m-middle"})
+
+	handler := handlers.VendorDataHandler(smd, store)
+	req := httptest.NewRequest("GET", "/vendor-data", nil)
+	req.RemoteAddr = "10.0.0.100:12345"
+	w := httptest.NewRecorder()
+
+	handler(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("Expected status 200, got %d", w.Code)
+	}
+
+	response := w.Body.String()
+
+	// Verify empty group is filtered out
+	if strings.Contains(response, "empty-middle.yaml") {
+		t.Error("Empty group should be filtered out")
+	}
+
+	// Verify remaining groups are in sorted order: a-first (0), m-middle (25), z-last (100)
+	expectedOrder := []string{
+		"http://test.local/a-first.yaml",
+		"http://test.local/m-middle.yaml",
+		"http://test.local/z-last.yaml",
+	}
+
+	lines := strings.Split(strings.TrimSpace(response), "\n")
+	for i, expected := range expectedOrder {
+		if i+1 >= len(lines) {
+			t.Fatalf("Expected at least %d lines, got %d", len(expectedOrder)+1, len(lines))
+		}
+		if lines[i+1] != expected {
+			t.Errorf("Line %d: expected '%s', got '%s'", i+1, expected, lines[i+1])
+		}
+	}
+}
+
+// TestVendorDataHandler_GroupSorting_NoOrderField verifies backward compatibility
+// when groups have no Order field set (all default to 0)
+func TestVendorDataHandler_GroupSorting_NoOrderField(t *testing.T) {
+	smd := smdclient.NewMockSMDClient()
+	smd.AddComponent(&smdclient.Component{
+		ID:   "x1000c0s0b0n0",
+		NID:  1000,
+		Role: "compute",
+		IP:   "10.0.0.100",
+	})
+
+	store := &mockStore{
+		clusterDefaults: &handlers.ClusterDefaults{
+			BaseURL: "http://test.local",
+		},
+		instanceInfo: map[string]*handlers.InstanceInfo{},
+		groupData: map[string]*group.Group{
+			"group-a": {
+				Spec: group.GroupSpec{
+					Template: "#cloud-config\ngroup: a\n",
+					// No Order field - defaults to 0
+				},
+			},
+			"group-b": {
+				Spec: group.GroupSpec{
+					Template: "#cloud-config\ngroup: b\n",
+					// No Order field - defaults to 0
+				},
+			},
+			"group-c": {
+				Spec: group.GroupSpec{
+					Template: "#cloud-config\ngroup: c\n",
+					// No Order field - defaults to 0
+				},
+			},
+		},
+	}
+
+	smd.AddGroupMembership("x1000c0s0b0n0", []string{"group-c", "group-b", "group-a"})
+
+	handler := handlers.VendorDataHandler(smd, store)
+	req := httptest.NewRequest("GET", "/vendor-data", nil)
+	req.RemoteAddr = "10.0.0.100:12345"
+	w := httptest.NewRecorder()
+
+	handler(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("Expected status 200, got %d", w.Code)
+	}
+
+	response := w.Body.String()
+	lines := strings.Split(response, "\n")
+
+	// Verify #include header
+	if lines[0] != "#include" {
+		t.Errorf("Expected first line '#include', got '%s'", lines[0])
+	}
+
+	// Verify the order matches the SMD membership slice: group-c, group-b, group-a
+	expectedOrder := []string{
+		"http://test.local/group-c.yaml",
+		"http://test.local/group-b.yaml",
+		"http://test.local/group-a.yaml",
+	}
+	for i, expected := range expectedOrder {
+		if i+1 >= len(lines) {
+			t.Fatalf("Expected at least %d lines, got %d", len(expectedOrder)+1, len(lines))
+		}
+		if lines[i+1] != expected {
+			t.Errorf("Line %d: expected '%s', got '%s'", i+1, expected, lines[i+1])
+		}
+	}
+}
+
 // TestNetworkConfigHandler verifies the /network-config endpoint
 // returns cloud-init network config v1 format with SMD data
 func TestNetworkConfigHandler(t *testing.T) {
