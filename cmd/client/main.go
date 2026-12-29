@@ -732,16 +732,17 @@ var groupCreateCmd = &cobra.Command{
 
 Examples:
   # Create from stdin
-  echo '{"description": "Example description", "template": "example-value", "metaData": {"key":"value"}, "osVersion": "example-value"}' | client group create
+  echo '{"description": "Example description", "template": "example-value", "metaData": {"key":"value"}, "osVersion": "example-value", "order": 42}' | client group create
 
   # Create with --spec flag
-  client group create --spec '{"description": "Example description", "template": "example-value", "metaData": {"key":"value"}, "osVersion": "example-value"}'
+  client group create --spec '{"description": "Example description", "template": "example-value", "metaData": {"key":"value"}, "osVersion": "example-value", "order": 42}'
 
 Spec fields:
   description (string)
   template (string) [required]
   metaData (map[string]interface {})
   osVersion (string)
+  order (int)
 `,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		c, err := getClient()
@@ -785,16 +786,17 @@ var groupUpdateCmd = &cobra.Command{
 
 Examples:
   # Update from stdin
-  echo '{"description": "Example description", "template": "example-value", "metaData": {"key":"value"}, "osVersion": "example-value"}' | client group update <uid>
+  echo '{"description": "Example description", "template": "example-value", "metaData": {"key":"value"}, "osVersion": "example-value", "order": 42}' | client group update <uid>
 
   # Update with --spec flag
-  client group update <uid> --spec '{"description": "Example description", "template": "example-value", "metaData": {"key":"value"}, "osVersion": "example-value"}'
+  client group update <uid> --spec '{"description": "Example description", "template": "example-value", "metaData": {"key":"value"}, "osVersion": "example-value", "order": 42}'
 
 Spec fields:
   description (string)
   template (string) [required]
   metaData (map[string]interface {})
   osVersion (string)
+  order (int)
 `,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
