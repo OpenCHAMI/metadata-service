@@ -564,7 +564,7 @@ func VendorDataHandler(smd smdclient.SMDClient, store Store) http.HandlerFunc {
 		}
 
 		// Get group memberships
-		groups, err := smd.GroupMembership(id)
+		groupMemberships, err := smd.GroupMembership(id)
 		if err != nil {
 			log.Warn().Err(err).Str("component", id).Msg("Failed to get group membership")
 			writeSMDLookupError(w, err, "group membership temporarily unavailable")
@@ -585,8 +585,8 @@ func VendorDataHandler(smd smdclient.SMDClient, store Store) http.HandlerFunc {
 		}
 
 		// Get groups with a template
-		var groupDatas []cloudinitv1.Group
-		for _, groupName := range groups {
+		var groups []cloudinitv1.Group
+		for _, groupName := range groupMemberships {
 			groupData, err := store.GetGroupData(groupName)
 			// Skip groups with no content to avoid empty cloud-config MIME parts
 			if err != nil || groupData == nil || groupData.Spec.Template == "" {
@@ -599,22 +599,22 @@ func VendorDataHandler(smd smdclient.SMDClient, store Store) http.HandlerFunc {
 			if group.GetName() == "" {
 				group.Metadata.Name = groupName
 			}
-			groupDatas = append(groupDatas, group)
+			groups = append(groups, group)
 		}
 		// Sort groups by their Order to ensure group with Order=0 comes before
 		// group with Order=10
-		slices.SortFunc(groupDatas, func(a, b cloudinitv1.Group) int {
+		slices.SortFunc(groups, func(a, b cloudinitv1.Group) int {
 			return cmp.Or(
 				cmp.Compare(a.Spec.Order, b.Spec.Order),
 				// Fallback to sort by the order of SMD groups to keep previous behavior
-				cmp.Compare(slices.Index(groups, a.GetName()), slices.Index(groups, b.GetName())),
+				cmp.Compare(slices.Index(groupMemberships, a.GetName()), slices.Index(groupMemberships, b.GetName())),
 			)
 		})
 
 		// Build include list, filtering out groups with no content (issue #100 fix)
 		payload := "#include\n"
 		var includeBase *url.URL
-		for _, group := range groupDatas {
+		for _, group := range groups {
 			if includeBase == nil {
 				includeBase, err = url.Parse(baseURL)
 				if err != nil || includeBase.Hostname() == "" ||
