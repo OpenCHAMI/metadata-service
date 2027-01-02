@@ -20,12 +20,12 @@
     "VersioningEnabled": true
   },
   "Files": {
-    "../../internal/middleware/conditional_middleware_generated.go": "82b7f1aa3f7b10485c4d95359b9557975174f1aa3568b6c33c57e3582b028cd1",
-    "../../internal/middleware/event_bus_generated.go": "2ab4d6ea86a1f5a9fb89f83d588068b62a912c78c1987c573ff765741a2ed11b",
-    "../../internal/middleware/validation_middleware_generated.go": "63a30fe64540965c2730b151870b675f2c5adad5974b6591a549db6aa63755a7",
-    "../../internal/middleware/versioning_middleware_generated.go": "ec70088b03ee308b95f291da4f901291c1d17a5c8bb7e695ac064ab62723ecd8",
-    "features_generated.go": "02a4aa75901fe6bfab811448afbe4bd5353bd296027e39ac07b2be972a2a7856",
-    "metrics_generated.go": "683163ed72dbdb7af15099482e450f10f806bdc3c394f4093753f88a0c859d91",
-    "runtime_helpers_generated.go": "ab30446baa8efa2f546ea763b668a88f8f38506ae1f84d120d827f224c66603b"
+    "../../internal/middleware/conditional_middleware_generated.go": "fa193e0793d91698e4ee566be1e3011cc95d5ffbea3df829d853fcd879b38980",
+    "../../internal/middleware/event_bus_generated.go": "b78a17cf3904cf324296f50b31b938e3cb3e0a0af00d2c62d0606209f997c8c8",
+    "../../internal/middleware/validation_middleware_generated.go": "7f524c906597e2f50b4cd43ef22c9dd960d319eed878330c35acab89b86f25a7",
+    "../../internal/middleware/versioning_middleware_generated.go": "dd0f757b9304fdd0391e4a51c38845aa2770150c5a944e7d938213079ead6d1e",
+    "features_generated.go": "7bd1454260b9b969434a341d12a426a3696055c0dfb307e2872e11b36a9bdfc4",
+    "metrics_generated.go": "1a18146e486b54b0ef8e10a9f3df5069f67130babe906ed9518116210547ebec",
+    "runtime_helpers_generated.go": "4f46c06618176754067767f71b77de80eff88541b2444983fe3f596d8119ebab"
   }
 }
