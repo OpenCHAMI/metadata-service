@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/openchami/metadata-service/pkg/wireguard"
+	"github.com/spf13/viper"
 )
 
 // TestWireGuardOnlyMiddlewareWithValidIP tests in-network access passes through.
@@ -189,5 +190,51 @@ func TestWireGuardOnlyMiddlewareNetworkBoundary(t *testing.T) {
 	handler.ServeHTTP(w, req)
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 for IP outside network, got %d", w.Code)
+	}
+}
+
+// TestWireGuardOnlyLeavesEnrollmentReachable drives the real route registration:
+// a node has no tunnel yet when it calls /wg-init.
+func TestWireGuardOnlyLeavesEnrollmentReachable(t *testing.T) {
+	_, network, err := net.ParseCIDR("100.97.0.0/16")
+	if err != nil {
+		t.Fatal(err)
+	}
+	viper.Reset()
+	viper.Set("wireguard_only", true)
+	previousMock, previousHealth, previousWG, previousNew := mockSMD, currentSMDHealth, currentWGController, newWireGuardController
+	mockSMD = true
+	newWireGuardController = func() *wireguard.Controller { return &wireguard.Controller{Network: *network} }
+	t.Cleanup(func() {
+		viper.Reset()
+		mockSMD, currentSMDHealth, currentWGController, newWireGuardController = previousMock, previousHealth, previousWG, previousNew
+	})
+	cfg := DefaultConfig()
+	cfg.TrustedProxyCIDRs = []string{"192.0.2.10/32"}
+	router := newFeatureRouterWithConfig(t, cfg, registerCustomServerIntegrations)
+
+	const node, tunnel, proxy = "10.252.0.26:1234", "100.97.0.9:1234", "192.0.2.10:1234"
+	for _, tc := range []struct {
+		name, method, path, peer string
+		want                     int
+	}{
+		// The empty body is rejected by the handler, so the request got through.
+		{"enrollment outside the tunnel", http.MethodPost, "/wg-init", node, http.StatusBadRequest},
+		{"enrollment through a proxy", http.MethodPost, "/wg-init", proxy, http.StatusForbidden},
+		{"meta-data outside the tunnel", http.MethodGet, "/meta-data", node, http.StatusForbidden},
+		{"group file outside the tunnel", http.MethodGet, "/compute.yaml", node, http.StatusForbidden},
+		{"phone-home outside the tunnel", http.MethodPost, "/phone-home/x1000c0s0b0n0", node, http.StatusForbidden},
+		{"API outside the tunnel", http.MethodGet, "/groups", node, http.StatusForbidden},
+		{"API through the tunnel", http.MethodGet, "/groups", tunnel, http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, tc.path, nil)
+			req.RemoteAddr = tc.peer
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			if w.Code != tc.want {
+				t.Fatalf("status = %d, want %d: %s", w.Code, tc.want, w.Body)
+			}
+		})
 	}
 }

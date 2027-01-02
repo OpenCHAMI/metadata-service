@@ -23,17 +23,20 @@ func registerCustomServerIntegrations(serverCtx context.Context, r chi.Router) e
 		log.Printf("Failed to register resource prefixes: %v", err)
 	}
 
-	wgController := setupWireGuardController()
+	wgController := newWireGuardController()
 	wireGuardOnly := viper.GetBool("wireguard_only")
 	if wireGuardOnly && wgController == nil {
 		return fmt.Errorf("wireguard_only requires a working WireGuard controller")
 	}
 
 	currentWGController = wgController
+	// enroll carries /wg-init. A node calls it to get a tunnel, so it has to
+	// answer outside the tunnel even when wireguard_only closes the rest.
+	enroll := r
 	if wgController != nil {
 		r.Use(wireGuardControllerMiddleware(wgController))
 		if wireGuardOnly {
-			r.Use(wireGuardOnlyMiddleware(wgController))
+			r = r.With(wireGuardOnlyMiddleware(wgController))
 		}
 	}
 
@@ -49,7 +52,7 @@ func registerCustomServerIntegrations(serverCtx context.Context, r chi.Router) e
 
 	// WireGuard routes need the SMD client — register them after generated routes.
 	if wgController != nil {
-		registerWireGuardRoutes(r, wgController, smdClient)
+		registerWireGuardRoutes(enroll, wgController, smdClient)
 	}
 
 	registerPhoneHomeRoute(r, wgController, smdClient)
@@ -74,6 +77,9 @@ func registerResourcePrefixesSafely() (err error) {
 
 	return registerResourcePrefixes()
 }
+
+// newWireGuardController is a variable so tests can run without a TUN device.
+var newWireGuardController = setupWireGuardController
 
 func setupWireGuardController() *wireguard.Controller {
 	wgCIDR := viper.GetString("wireguard_server")
