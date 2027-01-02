@@ -573,7 +573,8 @@ observed client IP. Subsequent trusted proxies can append their observed peer
 IPs. Metadata-service walks the chain from the nearest hop and uses the first
 address outside the trusted ranges. Limit the configured ranges to proxies.
 
-Send `/wg-init` directly to the service. With `wireguard_only` disabled,
+Send `/wg-init` directly to the service. It answers outside the tunnel even
+with `wireguard_only` enabled. With `wireguard_only` disabled,
 a reverse proxy can carry report-only `/phone-home/{id}` callbacks.
 Phone-home cleanup requires a direct request from the active WireGuard
 peer. With `wireguard_only` enabled, protected routes, including phone-home,

@@ -268,7 +268,7 @@ curl \
 	http://metadata-service:8888/wg-init
 ```
 
-If you also pass `--wireguard-only`, protected API and cloud-init routes require a direct peer inside the configured WireGuard CIDR. The public routes (`/health`, `/service/status`, `/.well-known/api-catalog`, `/openapi.json`, `/docs`, and `/metrics`) are not covered; block them at the network or reverse proxy if they must stay private.
+If you also pass `--wireguard-only`, protected API and cloud-init routes require a direct peer inside the configured WireGuard CIDR. `/wg-init` still answers direct requests from outside it, because that is how a node gets its tunnel. The public routes (`/health`, `/service/status`, `/.well-known/api-catalog`, `/openapi.json`, `/docs`, and `/metrics`) are not covered; block them at the network or reverse proxy if they must stay private.
 
 ## Phone-home reports and notifications
 

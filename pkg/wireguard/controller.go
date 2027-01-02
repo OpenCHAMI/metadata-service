@@ -58,6 +58,13 @@ func NewController(interfaceName string, serverIP net.IP, network *net.IPNet, li
 		return nil, fmt.Errorf("failed to create userspace device: %w", err)
 	}
 
+	// Without an address and the link up, handshakes complete but the kernel
+	// drops everything that comes out of the tunnel.
+	if err := configureLink(dev, serverIP, network); err != nil {
+		_ = dev.Close()
+		return nil, err
+	}
+
 	allocator, err := NewIPAllocator(network.String())
 	if err != nil {
 		_ = dev.Close()
